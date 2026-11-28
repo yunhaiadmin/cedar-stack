@@ -132,6 +132,9 @@ def serialize(db, item) -> bool:
             "moov_position": getattr(item, "moov_position", None),
         },
         "streams": _streams_payload(db, item),
+        # 片头片尾一期：章节原文一并落盘，库重建时随媒体信息零探测恢复
+        # （恢复时同步派生 chapter 片段，见 deserialize）。
+        "chapters": _chapters_payload(item),
     }
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -144,6 +147,16 @@ def serialize(db, item) -> bool:
     except OSError as exc:
         logger.warning("媒体信息持久化失败 item=%s: %s", getattr(item, "id", "?"), exc)
         return False
+
+
+def _chapters_payload(item) -> list:
+    """条目 chapters_json → 章节列表（持久化用）；无章节回空列表。"""
+    try:
+        from backend.emby_server import media_segments as _segments_mod
+
+        return _segments_mod.load_chapters(item)
+    except Exception:  # noqa: BLE001 — 章节读失败不影响媒体信息持久化
+        return []
 
 
 def _fingerprint_match(item, payload: dict) -> bool:
@@ -217,6 +230,17 @@ def deserialize(db, item) -> bool:
                 _mp.replace_streams(db, item, streams)
         except Exception as exc:  # noqa: BLE001 — 轨道恢复失败不影响条目级信息
             logger.debug("媒体信息 JSON 轨道恢复失败 item=%s: %s",
+                         getattr(item, "id", "?"), exc)
+    # 片头片尾一期：章节随媒体信息恢复（条目尚无章节时才恢复，并同步派生
+    # chapter 来源片段，让库重建后片头片尾立即可用、不等重新探测）。
+    _saved_chapters = payload.get("chapters")
+    if _saved_chapters and not getattr(item, "chapters_json", None):
+        try:
+            from backend.emby_server import media_segments as _segments_mod
+
+            _segments_mod.apply_probe_chapters(db, item, _saved_chapters)
+        except Exception as exc:  # noqa: BLE001 — 章节恢复失败不影响条目级信息
+            logger.debug("媒体信息 JSON 章节恢复失败 item=%s: %s",
                          getattr(item, "id", "?"), exc)
     item.last_probed_at = datetime.now()
     item.probe_attempts = 0

@@ -1337,7 +1337,10 @@ def _ffprobe(path: str, headers: Optional[dict] = None, size: int = 0,
     if not shutil_which("ffprobe"):
         return None
     # -v error：只输出错误（不用 quiet，否则 403/404 的真实原因被吞掉）
-    cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams"]
+    # -show_chapters（片头片尾一期，2026-11-28）：章节表在容器头尾元数据区，
+    # 与 format/streams 同一次读取带回，边际成本为零；章节原文经
+    # probe_metadata → info["chapters"] → write_back 落 chapters_json 并派生片段。
+    cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters"]
     # Hark 6链路第4项：显式限制分析量，避免在残缺/远程流上无限制读取导致探测慢
     cmd += ["-probesize", str(FFPROBE_PROBESIZE if probesize is None else probesize),
             "-analyzeduration", str(FFPROBE_ANALYZEDURATION if analyzeduration is None else analyzeduration)]
@@ -2271,6 +2274,16 @@ def probe_metadata(path: str, headers: Optional[dict] = None, size: int = 0,
     info["streams"] = streams
     info["audio_languages"] = ",".join(dict.fromkeys(audio_langs))
     info["subtitle_languages"] = ",".join(dict.fromkeys(sub_langs))
+    # 片头片尾一期：章节原文随探测带回（[{name, start_ticks}]）。mediainfo
+    # 兜底数据没有 chapters 键、头尾窗口也可能漏检——探到才带，缺失不判错。
+    try:
+        from backend.emby_server import media_segments as _segments_mod
+
+        _chapters = _segments_mod.parse_ffprobe_chapters(data)
+    except Exception:  # noqa: BLE001 — 章节解析失败不许拖垮探测主结果
+        _chapters = []
+    if _chapters:
+        info["chapters"] = _chapters
     return info
 
 
