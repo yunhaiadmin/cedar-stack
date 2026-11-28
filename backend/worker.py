@@ -452,6 +452,14 @@ def main() -> int:
             logger.warning(f"启动定时扫描失败（可忽略）: {e}")
 
         try:
+            from backend.emby_server import dynamic_library
+            if dynamic_library.start_dynamic_library_scheduler():
+                started.append("dynamic_library")
+                logger.info("✅ 动态媒体库刷新调度已启动")
+        except Exception as e:
+            logger.warning(f"启动动态媒体库调度失败（可忽略）: {e}")
+
+        try:
             from backend.tg_bot import scheduler as tg_bot_scheduler
             if tg_bot_scheduler.start_tg_bot_poller():
                 started.append("tg_bot_poller")

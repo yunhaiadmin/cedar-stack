@@ -1679,6 +1679,23 @@ class LibraryUpdate(BaseModel):
     direct_play: bool | None = None
 
 
+# ---- 动态媒体库（kind='dynamic'，2026-11-28）：规则本体走 JSON dict，
+# 唯一校验入口是 dynamic_library.normalize_rule（非法规则不许落库）。
+
+class DynamicLibraryCreate(BaseModel):
+    name: str
+    rule: dict
+    is_enabled: bool = True
+
+
+class DynamicLibraryPreview(BaseModel):
+    rule: dict
+
+
+class DynamicRuleUpdate(BaseModel):
+    rule: dict
+
+
 def _validate_library_sources(db: Session, paths: list[str], mount_ids: list[int]) -> None:
     """校验媒体库来源：本机路径必须存在，挂载必须存在且启用。
 
@@ -1836,6 +1853,11 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     query = realms.scope_inclusive(db.query(em.Library), em.Library.realm_id, scope_id)
     libs = query.order_by(em.Library.id).all()
+    # 动态库状态块（kind='dynamic' 才有，其余为 None）：规则/刷新状态/
+    # 成员数一次算好给列表卡片用（见 dynamic_library.library_dynamic_payload）
+    from backend.emby_server import dynamic_library as _dyn
+
+    dyn_payloads = {lib.id: _dyn.library_dynamic_payload(lib) for lib in libs}
     nodes = {n.id: n for n in db.query(models.RemoteServer)
              .filter(models.RemoteServer.kind == "ea").all()}
     realm_names = {r.id: r.name for r in realms.list_realms(db)}
@@ -1894,6 +1916,8 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
         {
             "id": lib.id, "guid": lib.guid, "name": lib.name,
             "collection_type": lib.collection_type,
+            "kind": getattr(lib, "kind", "local") or "local",
+            "dynamic": dyn_payloads.get(lib.id),
             "paths": [p for p in (lib.paths or "").split(",") if p],
             # 简化路径条目：界面用它渲染列表（不带 mount:// 前缀，带存储后端标签）
             "path_entries": mount_lib.library_path_entries(lib, mounts_by_id),
@@ -1956,6 +1980,143 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
             {"value": value, "label": label}
             for value, label in mount_lib.STORAGE_BACKEND_LABELS.items()
         ]}
+
+
+# ---- 动态媒体库端点（kind='dynamic'，2026-11-28）：
+# 建库表单字典 / 预览取样 / 建库 / 改规则 / 立即刷新。规则校验唯一入口
+# 是 dynamic_library.normalize_rule；引擎与调度见 dynamic_library 模块。
+
+@admin_emby_router.get("/libraries/dynamic/sources")
+def dynamic_library_sources(staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db)):
+    """建库表单字典：榜单源注册表（不可用置灰+原因）+ 本地条件字典。"""
+    from backend.emby_server import dynamic_library as dyn
+
+    return dyn.sources_payload(db)
+
+
+@admin_emby_router.post("/libraries/dynamic/preview")
+def dynamic_library_preview(req: DynamicLibraryPreview,
+                            staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db)):
+    """按规则试算成员（不写库）：三段统计 + 前 30 名海报墙取样。"""
+    from backend.emby_server import dynamic_library as dyn
+
+    try:
+        rule = dyn.normalize_rule(req.rule)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    try:
+        result = dyn.compute_members(db, rule)
+    except dyn.ChartError as exc:
+        raise HTTPException(400, str(exc))
+    top = result["members"][:30]
+    rows = {}
+    if top:
+        rows = {
+            it.id: it
+            for it in db.query(em.MediaItem)
+            .filter(em.MediaItem.id.in_([m["item_id"] for m in top]))
+            .all()
+        }
+    items = []
+    for m in top:
+        it = rows.get(m["item_id"])
+        if it is None:
+            continue
+        # 海报墙取样：只下发 http(s) 远程海报（本地缓存文件路径不外发，
+        # 前端拿不到时显示占位块）
+        poster_url = None
+        for cand in (it.primary_image_url, it.poster_path):
+            if cand and cand.startswith(("http://", "https://")):
+                poster_url = cand
+                break
+        items.append({
+            "item_id": it.id,
+            "guid": it.guid,
+            "name": it.name,
+            "production_year": it.production_year,
+            "community_rating": it.community_rating,
+            "item_type": it.item_type,
+            "rank": m["rank"],
+            "poster_url": poster_url,
+        })
+    return {"total": result["stats"]["total"], "stats": result["stats"],
+            "items": items}
+
+
+@admin_emby_router.post("/libraries/dynamic")
+def create_dynamic_library(req: DynamicLibraryCreate,
+                           staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db)):
+    """新建动态库：落规则行后立即首刷（失败保留空成员、管理端标红）。"""
+    import json as _json
+    import uuid as _uuid
+
+    from backend.emby_server import dynamic_library as dyn
+
+    if not dyn.dynamic_libraries_enabled():
+        raise HTTPException(400, "动态媒体库总开关已关闭（ENABLE_DYNAMIC_LIBRARIES）")
+    try:
+        rule = dyn.normalize_rule(req.rule)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    lib = em.Library(
+        guid=_uuid.uuid4().hex[:32],
+        name=req.name,
+        collection_type=dyn.collection_type_for(rule),
+        paths="",
+        kind="dynamic",
+        is_enabled=req.is_enabled,
+        dynamic_rule=_json.dumps(rule, ensure_ascii=False),
+        realm_id=realms.active_realm_id(db),
+    )
+    db.add(lib)
+    db.commit()
+    db.refresh(lib)
+    result = dyn.refresh_library(db, lib)
+    db.refresh(lib)
+    return {"success": True, "id": lib.id, "guid": lib.guid,
+            "refresh": result, "dynamic": dyn.library_dynamic_payload(lib)}
+
+
+@admin_emby_router.put("/libraries/{lib_id}/dynamic")
+def update_dynamic_library(lib_id: int, req: DynamicRuleUpdate,
+                           staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db)):
+    """改动态库规则：保存新规则并重排下一次刷新时刻（不立即刷）。"""
+    import json as _json
+
+    from backend.emby_server import dynamic_library as dyn
+
+    lib = db.query(em.Library).filter(em.Library.id == lib_id).first()
+    if not lib:
+        raise HTTPException(404, "媒体库不存在")
+    if getattr(lib, "kind", None) != "dynamic":
+        raise HTTPException(400, "该库不是动态媒体库")
+    try:
+        rule = dyn.normalize_rule(req.rule)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    lib.dynamic_rule = _json.dumps(rule, ensure_ascii=False)
+    lib.collection_type = dyn.collection_type_for(rule)
+    lib.next_refresh_at = dyn.compute_next_refresh(rule, datetime.now())
+    db.commit()
+    db.refresh(lib)
+    return {"success": True, "dynamic": dyn.library_dynamic_payload(lib)}
+
+
+@admin_emby_router.post("/libraries/{lib_id}/dynamic/refresh")
+def refresh_dynamic_library(lib_id: int, staff: models.WebUser = Depends(require_staff),
+                            db: Session = Depends(get_db)):
+    """立即刷新一个动态库（成功换代、失败保留旧成员）。"""
+    from backend.emby_server import dynamic_library as dyn
+
+    lib = db.query(em.Library).filter(em.Library.id == lib_id).first()
+    if not lib:
+        raise HTTPException(404, "媒体库不存在")
+    if getattr(lib, "kind", None) != "dynamic":
+        raise HTTPException(400, "该库不是动态媒体库")
+    result = dyn.refresh_library(db, lib)
+    db.refresh(lib)
+    return {"success": result.get("status") == "ok", **result,
+            "dynamic": dyn.library_dynamic_payload(lib)}
 
 
 @admin_emby_router.post("/libraries")
@@ -2220,6 +2381,18 @@ def delete_library(lib_id: int, staff: models.WebUser = Depends(require_staff), 
         raise HTTPException(status_code=409, detail="该媒体库正在扫描，请等扫描结束后再删除")
     if scan_queue.is_busy(lib.id):
         raise HTTPException(status_code=409, detail="该媒体库在扫描队列中，请先取消排队再删除")
+
+    if getattr(lib, "kind", None) == "dynamic":
+        # 动态库不拥有条目：只清成员快照与库行本身，原条目零影响。
+        members_removed = (
+            db.query(em.DynamicLibraryItem)
+            .filter(em.DynamicLibraryItem.library_id == lib.id)
+            .delete(synchronize_session=False)
+        )
+        db.delete(lib)
+        db.commit()
+        return {"success": True, "items_removed": 0,
+                "members_removed": members_removed}
 
     # 先断开自引用（parent_id / series_id）：分批删时父条目可能先于子条目被删，
     # 自引用外键没有级联会直接 500。整个库都要删掉，置空没有任何副作用。

@@ -360,6 +360,49 @@ def resolve_virtual_library_cover(db, lib):
     return _derive_cover_from_rows(_virtual_member_rows(db, lib))
 
 
+def _dynamic_cover_tag(row, generation):
+    """动态库派生封面 tag：带 generation——刷新换代后 tag 必变，
+    客户端缓存自动失效（与虚拟库 tag 同为「不被服务端校验」的口径）。"""
+    raw = f"dyn{generation}|{row[1]}|{_poster_key(row)}".encode("utf-8")
+    return "vd-" + hashlib.md5(raw).hexdigest()[:12]
+
+
+def resolve_dynamic_library_cover(db, lib):
+    """动态库派生封面（Views ImageTags 与 Primary 出图口径共用）：
+
+    当前代成员按 rank 序取首个有海报者（source=borrow）；无成员或
+    无人有海报 → svg 占位。本函数不写库。
+    """
+    from sqlalchemy import func as _func
+
+    gen = (
+        db.query(_func.max(em.DynamicLibraryItem.generation))
+        .filter(em.DynamicLibraryItem.library_id == lib.id)
+        .scalar()
+    )
+    if not gen:
+        return {"source": "svg", "tag": _virtual_cover_tag("svg"),
+                "item_id": None, "item_guid": None}
+    rows = (
+        db.query(*_VIRTUAL_COLS)
+        .join(em.DynamicLibraryItem,
+              em.DynamicLibraryItem.item_id == em.MediaItem.id)
+        .filter(
+            em.DynamicLibraryItem.library_id == lib.id,
+            em.DynamicLibraryItem.generation == gen,
+        )
+        .order_by(em.DynamicLibraryItem.rank.asc())
+        .all()
+    )
+    for row in rows:
+        if (row[4] or "").strip() or (row[5] or "").strip():
+            return {"source": "borrow",
+                    "tag": _dynamic_cover_tag(row, gen),
+                    "item_id": row[0], "item_guid": row[1]}
+    return {"source": "svg", "tag": _virtual_cover_tag("svg"),
+            "item_id": None, "item_guid": None}
+
+
 def _derive_cover_from_rows(rows):
     """派生封面共用实现（虚拟库用，代表选取不许有第二套）：
 

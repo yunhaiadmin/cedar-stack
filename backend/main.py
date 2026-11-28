@@ -314,6 +314,14 @@ async def lifespan(app: FastAPI):
             auto_scan.start_auto_scan_scheduler()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"启动定时扫描调度失败（可忽略）: {e}")
+        # 动态媒体库定时刷新（2026-11-28）：与 worker 双入口、进程内防重；
+        # 刷新占用以 next_refresh_at 租约互斥，多进程不会双刷。
+    if not _is_api_role:
+        try:
+            from backend.emby_server import dynamic_library
+            dynamic_library.start_dynamic_library_scheduler()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"启动动态媒体库调度失败（可忽略）: {e}")
         # 追新：默认关闭，不打扰任何现有行为。失败不影响启动。
     if not _is_api_role:
         try:

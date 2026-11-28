@@ -2,6 +2,7 @@
 import ScanQueueCard from '@/components/emby/ScanQueueCard.vue'
 import { formatServerTime } from '@/utils/serverTime'
 import LibraryCard from '@/components/emby/LibraryCard.vue'
+import DynamicLibraryForm from '@/components/emby/DynamicLibraryForm.vue'
 /**
  * 媒体库管理：库列表/创建/扫描/删除 + 刮削策略 + 平台虚拟媒体库 + 图片修复队列
  *
@@ -24,7 +25,7 @@ import { toAdminError } from '@/utils/errorMessage'
 import {
   Film, FolderPlus, History, RefreshCw, ScanSearch,
   CalendarClock, Info, ShieldAlert, Upload,
-  Wand2,
+  Wand2, Sparkles,
 } from 'lucide-vue-next'
 import { EmptyState, PageHeader, SectionCard } from '@/components/ui'
 import {
@@ -51,6 +52,7 @@ import {
   fetchEnrichFieldStats,
   fetchUnifiedFallback,
   generateVirtualLibraries,
+  refreshDynamicLibrary,
   previewLibraryCover,
   regenerateLibraryCover,
   removeLibraryCover,
@@ -505,6 +507,35 @@ const libFormPathsChanged = computed(() => {
     libForm.path_entries.map((e) => `${e.backend}|${e.mount_id ?? ''}|${e.path}`))
 })
 
+// ==================== 动态媒体库（kind='dynamic'，2026-11-28） ====================
+const dynFormVisible = ref(false)
+const dynFormLibrary = ref<EmbyLibrary | null>(null)
+
+function openDynamicCreate() {
+  dynFormLibrary.value = null
+  dynFormVisible.value = true
+}
+
+function openDynamicEdit(l: EmbyLibrary) {
+  dynFormLibrary.value = l
+  dynFormVisible.value = true
+}
+
+async function dynRefresh(l: EmbyLibrary) {
+  try {
+    const res = await refreshDynamicLibrary(l.id)
+    if (res.success) {
+      ElMessage.success(`「${l.name}」已刷新：${res.dynamic?.member_count ?? 0} 个成员`)
+    } else {
+      ElMessage.error(`「${l.name}」刷新失败：${res.error || '成员为空或榜单异常'}（已保留上次成员）`)
+    }
+  } catch (e) {
+    ElMessage.error(toAdminError(e, '刷新失败'))
+  } finally {
+    await load()
+  }
+}
+
 function openCreate() {
   libFormTarget.value = null
   Object.assign(libForm, emptyLibForm())
@@ -752,6 +783,14 @@ function legacyMountNamesFor(l: EmbyLibrary): string {
 }
 
 function libSummary(l: EmbyLibrary): string {
+  if (l.kind === 'dynamic') {
+    const d = l.dynamic
+    if (!d) return '动态库 · 规则生成'
+    const bits = [`动态库 · ${d.member_count} 个成员`]
+    if (d.refresh_stats?.chart_returned) bits.push(`榜单命中 ${d.refresh_stats.matched_local}`)
+    if (d.next_refresh_at) bits.push(`下次刷新 ${fmtDate(d.next_refresh_at)}`)
+    return bits.join(' · ')
+  }
   if (l.is_virtual) return `虚拟库 · ${l.platform || '按平台聚合'} · 刮削 ${policyLabel(l.scrape_policy)}`
   const entries = pathEntriesOf(l)
   const pathBit = entries.length
@@ -763,7 +802,9 @@ function libSummary(l: EmbyLibrary): string {
 /** 摘要的悬停全文：路径逐条列全（卡片上只留一行，看全靠悬停） */
 function libSummaryTitle(l: EmbyLibrary): string {
   const lines: string[] = []
-  if (l.is_virtual) {
+  if (l.kind === 'dynamic') {
+    lines.push('动态库：成员由规则（榜单 + 本地条件）自动生成，没有自己的目录；条目本体仍归原库')
+  } else if (l.is_virtual) {
     lines.push(`虚拟库：按发行平台「${l.platform || '—'}」聚合，没有自己的目录`)
   } else if (pathEntriesOf(l).length) {
     lines.push(`媒体路径（${pathEntriesOf(l).length}）：`)
@@ -1723,6 +1764,7 @@ function clientUrlFact(r: EmbyReachabilityReport): string {
 
 /** 服务：归属节点（EA）在扫；没指定就是面板自己扫 */
 function serviceFact(l: EmbyLibrary): { text: string; warn: boolean } {
+  if (l.kind === 'dynamic') return { text: '后台自动刷新', warn: false }
   if (l.node_name) {
     const label = l.realm_name ? `${l.node_name}（${l.realm_name}）` : l.node_name
     return { text: label, warn: l.node_online === false }
@@ -1733,6 +1775,7 @@ function serviceFact(l: EmbyLibrary): { text: string; warn: boolean } {
 
 /** 来源：几条路径 + 几个挂载，后面直接跟「读不到 / 为空」 */
 function sourceFact(l: EmbyLibrary): { text: string; warn: boolean } {
+  if (l.kind === 'dynamic') return { text: '动态库（规则生成）', warn: false }
   const total = (l.paths?.length || 0) + (l.mount_ids?.length || 0)
   if (!total) return { text: l.is_virtual ? '虚拟库（无来源）' : '未配来源', warn: !l.is_virtual }
   const sources = l.last_scan?.sources || []
@@ -1791,6 +1834,9 @@ function typeLabel(t: string): string {
         </el-button>
         <el-button type="primary" @click="openCreate">
           <FolderPlus :size="15" style="margin-right: 4px" />新建媒体库
+        </el-button>
+        <el-button @click="openDynamicCreate">
+          <Sparkles :size="15" style="margin-right: 4px" />新建动态媒体库
         </el-button>
         <el-button :loading="loading" aria-label="刷新" title="刷新" @click="load">
           <RefreshCw :size="15" />
@@ -1920,6 +1966,8 @@ function typeLabel(t: string): string {
             @settings="openSettings(l)"
             @scans="openScans(l)"
             @remove="removeLib(l)"
+            @dyn-refresh="dynRefresh(l)"
+            @dyn-edit="openDynamicEdit(l)"
           />
 
 
@@ -2399,6 +2447,13 @@ function typeLabel(t: string): string {
         
       </el-tab-pane>
     </el-tabs>
+
+    <!-- 动态媒体库表单（新建 / 编辑规则）：规则字典由后端注册表下发 -->
+    <DynamicLibraryForm
+      v-model:visible="dynFormVisible"
+      :library="dynFormLibrary"
+      @saved="load"
+    />
 
     <!--
       媒体库配置：新建与编辑共用这一张单页表单（借鉴 Emby Manager）。

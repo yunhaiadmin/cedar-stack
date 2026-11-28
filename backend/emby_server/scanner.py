@@ -7287,6 +7287,10 @@ def _scan_library_body(db: Session, library: emby_models.Library,
             library.item_count = count_virtual_items(db, library)
             db.commit()
             return stats
+        if getattr(library, "kind", None) == "dynamic":
+            # 动态媒体库没有自己的文件：成员由刷新引擎维护（条目本体
+            # 仍归原库），扫描直接跳过，不许走清理逻辑误删。
+            return stats
 
         # 对账降频判定（谷歌盘调用削减 P3，见 _full_walk_due）：只管
         # 「整库扫描 × 无定向来源覆盖」这一条线——定向扫描（Changes

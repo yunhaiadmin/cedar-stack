@@ -109,6 +109,17 @@ class Library(Base):
     # 只收该地区条目，地区由同步工人按 vod_area 归一化判定（唯一
     # 实现在 applecms_library.area_bucket），判不出的不入地区库。
     cms_area_bucket = Column(String(20))
+    # 动态媒体库（kind='dynamic'，NovaEmby 借鉴①，2026-11-28）：管理员配
+    # 规则（外部榜单 + 本地条件），后台按计划把命中的现有条目物化成成员
+    # 快照（DynamicLibraryItem）。库本身没有路径/文件，不扫描不刮削；
+    # 规则与刷新状态只对 kind='dynamic' 有值，其余形态恒为 NULL、行为
+    # 逐字不变（引擎/调度/端点见 emby_server.dynamic_library）。
+    dynamic_rule = Column(Text)            # 规则 JSON（normalize_rule 口径）
+    last_refresh_at = Column(DateTime)     # 最近一次成功刷新完成时刻
+    last_refresh_status = Column(String(20))  # ok / failed / running / NULL
+    last_refresh_error = Column(String(500))  # 最近一次失败摘要，成功时清空
+    next_refresh_at = Column(DateTime)     # 下次计划刷新（兼作刷新占用租约）
+    refresh_stats = Column(Text)           # JSON：最近一次刷新统计
     # 绑定 115 账号配置档（pan115_accounts.id）：不同媒体库可用不同 115 账号转存/下载。
     # 未绑定时回退到默认账号，再回退到服务器级 PAN115_COOKIE（兼容旧部署）。
     account_115_id = Column(Integer)
@@ -145,6 +156,34 @@ class Library(Base):
     item_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class DynamicLibraryItem(Base):
+    """动态媒体库成员快照（kind='dynamic' 的库专用，新表走 create_all）。
+
+    一行 = 某动态库当前一代成员里的一个原条目（只存 id 引用，不复制
+    条目数据）。刷新按 generation 整代替换：新一代整批插入后删旧代，
+    单事务完成，失败整体回滚、旧成员完好（见 dynamic_library.refresh_library）。
+    """
+
+    __tablename__ = "emby_dynamic_library_items"
+    __table_args__ = (
+        # 唯一性按代计：换代事务里新一代先整批插入、再删旧代，两代同
+        # 条目行须能短暂共存（否则重叠成员必撞约束、换代永远失败）。
+        UniqueConstraint("library_id", "generation", "item_id",
+                         name="uq_dynamic_library_item"),
+        Index("idx_dynamic_lib_rank", "library_id", "generation", "rank"),
+        Index("idx_dynamic_lib_item", "item_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    library_id = Column(Integer, ForeignKey("emby_libraries.id"),
+                        nullable=False, index=True)
+    item_id = Column(Integer, ForeignKey("emby_items.id"), nullable=False)
+    rank = Column(Integer, nullable=False, default=0)  # 库内顺序（榜单序）
+    source = Column(String(30))  # 成员来源标记：chart:<源 id> / local
+    generation = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, default=datetime.now)
 
 
 class MediaItem(Base):

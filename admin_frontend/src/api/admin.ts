@@ -12,6 +12,10 @@ import type {
   DeviceRow,
   DeviceStats,
   LoginLogsResponse,
+  DynamicLibraryState,
+  DynamicPreviewResult,
+  DynamicRule,
+  DynamicSourcesPayload,
   EmbyLibrary,
   EmbyReachabilityReport,
   EmbyScanQueue,
@@ -2281,6 +2285,45 @@ export const fetchLibraryScans = (id: number, limit = 20) =>
   get<{ library_id: number; keep: number; runs: EmbyScanRun[] }>(`${E}/libraries/${id}/scans?limit=${limit}`)
 
 export const deleteLibrary = (id: number) => del<{ success: boolean }>(`${E}/libraries/${id}`)
+
+// ==================== 动态媒体库（kind='dynamic'，2026-11-28） ====================
+
+/** 建库表单字典：榜单源注册表（不可用置灰+原因）+ 本地条件字典 */
+export const fetchDynamicLibrarySources = () =>
+  get<DynamicSourcesPayload>(`${E}/libraries/dynamic/sources`)
+
+/** 按规则试算成员（不写库）：三段统计 + 前 30 名海报墙取样 */
+export const previewDynamicLibrary = (rule: DynamicRule) =>
+  post<DynamicPreviewResult>(`${E}/libraries/dynamic/preview`, { rule })
+
+/** 新建动态库（落规则后立即首刷；refresh 字段回首刷结果） */
+export const createDynamicLibrary = (data: {
+  name: string
+  rule: DynamicRule
+  is_enabled?: boolean
+}) =>
+  post<{
+    success: boolean
+    id: number
+    guid: string
+    refresh: { status: string; error?: string }
+    dynamic: DynamicLibraryState
+  }>(`${E}/libraries/dynamic`, data)
+
+/** 改动态库规则（保存 + 重排下一次刷新，不立即刷） */
+export const updateDynamicLibrary = (id: number, rule: DynamicRule) =>
+  put<{ success: boolean; dynamic: DynamicLibraryState }>(
+    `${E}/libraries/${id}/dynamic`, { rule })
+
+/** 立即刷新一个动态库（成功换代、失败保留旧成员） */
+export const refreshDynamicLibrary = (id: number) =>
+  post<{
+    success: boolean
+    status: string
+    error?: string
+    dynamic: DynamicLibraryState
+  }>(`${E}/libraries/${id}/dynamic/refresh`, {})
+
 
 export const fetchSessions = () => get<{ sessions: EmbySessionRow[] }>(`${E}/sessions`)
 
