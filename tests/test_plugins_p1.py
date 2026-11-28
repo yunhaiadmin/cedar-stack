@@ -517,7 +517,8 @@ def test_background_task_registry_shape():
         "subtitle_scan_worker", "merge_versions_worker",
         "missing_episodes_worker", "mp_episode_fill", "seek_fulfill_worker",
         "refresh_person_worker", "reminders", "system_alerts", "auto_scan",
-        "tg_bot_poller", "change_watcher", "drive_changes", "pan115_mirror",
+        "dynamic_library", "tg_bot_poller", "change_watcher",
+        "drive_changes", "pan115_mirror",
         "fs_watcher", "list_projection", "item_sort_projection",
         "variant_availability_probe", "drive_cred_maintenance",
         "cover_mirror", "transfer_variant", "plugins_host",
@@ -526,7 +527,7 @@ def test_background_task_registry_shape():
     assert monolith == [
         "janitor", "sa_premint", "enrich_worker", "probe_worker",
         "license_client", "reminders", "system_alerts", "auto_scan",
-        "change_watcher", "fs_watcher",
+        "dynamic_library", "change_watcher", "fs_watcher",
     ]
 
 
