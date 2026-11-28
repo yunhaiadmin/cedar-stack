@@ -2751,3 +2751,57 @@ export const mergeEpisodeVersions = (libraryId?: number | null) =>
   post<EpisodeMergeStats>('/media/episode-versions/merge', undefined, {
     params: libraryId != null ? { library_id: libraryId } : undefined,
   })
+
+// ---------------- 插件管理（插件体系一期，backend/api/admin_plugins.py） ----------------
+
+export interface PluginConfigField {
+  key: string
+  type: 'str' | 'secret' | 'int' | 'bool' | 'select'
+  label: string
+  default?: unknown
+  help?: string
+  options?: string[]
+}
+
+export interface PluginSummary {
+  id: string
+  name: string
+  version: string
+  status: 'enabled' | 'disabled' | 'error'
+  runtime: string
+  signature_status: 'builtin' | 'official' | 'unsigned'
+  source: 'builtin' | 'upload' | 'store'
+  description: string
+  author: string
+  capabilities: string[]
+  permissions: string[]
+  error_count: number
+  last_error: string | null
+  installed_at: string | null
+  updated_at: string | null
+}
+
+export interface PluginDetail extends PluginSummary {
+  config_spec: PluginConfigField[]
+  config: Record<string, unknown>
+  install_path: string | null
+}
+
+export const fetchPlugins = () => get<{ plugins: PluginSummary[] }>('/plugins')
+
+export const fetchPlugin = (id: string) => get<PluginDetail>(`/plugins/${id}`)
+
+export const enablePlugin = (id: string) => post<PluginDetail>(`/plugins/${id}/enable`, {})
+
+export const disablePlugin = (id: string) => post<PluginDetail>(`/plugins/${id}/disable`, {})
+
+export const savePluginConfig = (id: string, values: Record<string, unknown>) =>
+  put<PluginDetail>(`/plugins/${id}/config`, values)
+
+export const installPlugin = (file: File) => {
+  const fd = new FormData()
+  fd.append('file', file)
+  return upload<PluginDetail>('/plugins/install', fd)
+}
+
+export const uninstallPlugin = (id: string) => del<{ ok: boolean; id: string }>(`/plugins/${id}`)

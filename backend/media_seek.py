@@ -391,9 +391,13 @@ def sync_seek_library_row(db: Session, row: models.MovieRequest) -> bool:
         return False
     row.status = "completed"
     try:
-        from backend.tg_bot.proactive import note_store_request_completed
+        # 插件体系一期：到货播报已迁为插件事件（aetrix.proactive-notify
+        # 订阅 seek.fulfilled 入队），核心只发事件；session 透传保证
+        # 入队行随本次业务事务一起提交（与旧直调口径一致）。
+        from backend.plugins import events as _plugin_events
 
-        note_store_request_completed(db, row)
+        _plugin_events.publish(
+            "seek.fulfilled", {"request_id": row.id}, session=db)
     except Exception:
         logger.warning(
             "求片到货提醒入队失败 request=%s", getattr(row, "id", None),

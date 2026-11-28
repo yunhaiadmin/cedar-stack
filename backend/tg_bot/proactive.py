@@ -48,6 +48,20 @@ from backend.database import SessionLocal
 
 logger = logging.getLogger(__name__)
 
+#: 本功能已迁移为内置插件 aetrix.proactive-notify（插件体系一期）：
+#: 核心侧直调入口先查插件注册表，禁用即整体不工作。事件订阅与定时
+#: 冲刷在宿主侧另有断流，这里是直调面的双保险。注册表无行/查询异常
+#: 按启用处理（兼容口径，见 backend/plugins/registry.py 模块头）。
+PLUGIN_ID = "aetrix.proactive-notify"
+
+
+def _plugin_active(db) -> bool:
+    try:
+        from backend.plugins import registry as _plugin_registry
+        return _plugin_registry.is_enabled(db, PLUGIN_ID)
+    except Exception:  # noqa: BLE001 — 判定失败不许误关存量功能
+        return True
+
 KEY_STORE = "tg_notify_store_arrival_enabled"
 KEY_TRANSFER = "tg_notify_transfer_done_enabled"
 KEY_WINDOW = "tg_notify_merge_window_sec"
@@ -261,6 +275,8 @@ def note_store_request_completed(db: Session, request_row,
     显式传名单（含空名单）= 只用该名单——管理员手动标记入库的调用方
     先按 media_seek 的「通知附议者」门控筛过再传进来，避免两处口径打架。
     """
+    if not _plugin_active(db):
+        return 0
     if not store_arrival_enabled(db):
         return 0
     if getattr(request_row, "status", "") != "completed":
@@ -293,6 +309,8 @@ def sync_arrived_requests(db: Session) -> int:
 
     开关关着什么都不改。判定复用 ``find_library_item``。
     """
+    if not _plugin_active(db):
+        return 0
     if not store_arrival_enabled(db):
         return 0
     from backend.api.store_requests import find_library_item
@@ -360,6 +378,8 @@ def note_transfer_terminal(db: Session, job) -> bool:
     非终态（还在重试、pending）、服主单、系统 trigger、开关关、
     没绑 Telegram：直接返回，不写已推记录。调用方负责提交。
     """
+    if not _plugin_active(db):
+        return False
     status = (getattr(job, "status", "") or "").strip()
     if status not in ("done", "failed"):
         return False
@@ -562,6 +582,8 @@ def flush_due(db: Session, now: datetime | None = None) -> int:
 
     开关关着的那一类留在表里不发。发送异常只记日志。
     """
+    if not _plugin_active(db):
+        return 0
     now = now or datetime.now()
     store_on = store_arrival_enabled(db)
     transfer_on = transfer_done_enabled(db)
@@ -719,34 +741,21 @@ def _send(db: Session, chat_id: int, text: str, markup: dict | None):
 
 
 def wake_flusher() -> None:
-    """进程内只起一个发送线程。测试可设 TG_PROACTIVE_FLUSHER=0 关掉。"""
-    global _FLUSHER_STARTED
+    """唤醒播报冲刷（旧自管发送线程已随插件化退役）。
+
+    冲刷改由插件宿主调度器托管：aetrix.proactive-notify 的 flush
+    任务按 5 秒节拍跑，这里只把它的下次运行提前到现在，保持「新
+    入队尽快发出」的旧语义。调度器里没有该任务（插件被禁用、或本
+    进程未装配插件宿主）时静默 no-op——禁用即不再发送，与 flush_due
+    的门控双保险。测试可设 TG_PROACTIVE_FLUSHER=0 关掉唤醒。
+    """
     if not _flusher_enabled():
         return
-    with _FLUSHER_LOCK:
-        if _FLUSHER_STARTED:
-            return
-        _FLUSHER_STARTED = True
-
-    def _loop() -> None:
-        waiter = threading.Event()
-        while True:
-            db = SessionLocal()
-            try:
-                flush_due(db)
-            except Exception:
-                logger.warning("主动提醒发送轮失败", exc_info=True)
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
-            finally:
-                db.close()
-            waiter.wait(5)
-
-    threading.Thread(
-        target=_loop, name="tg-proactive-flush", daemon=True,
-    ).start()
+    try:
+        from backend.plugins.scheduler import scheduler as _plugin_scheduler
+        _plugin_scheduler.request_run(PLUGIN_ID, "flush")
+    except Exception:  # noqa: BLE001 — 唤醒失败不许影响调用方主链路
+        pass
 
 
 def run_flush_tick() -> int:

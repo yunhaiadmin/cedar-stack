@@ -20,11 +20,14 @@
 3. **限流**：与管理员登录同口径（8 次/分钟/IP），防字典跑向导入口；
 4. **不写第二套建账号逻辑**：复用 ``backend/admin_accounts.py`` 的
    ``validate_username / check_password_strength / upsert_admin``；
-5. **部署者凭据（P0-4）**：部署时必须设置 ``SETUP_BOOTSTRAP_TOKEN`` 环境变量
-   （新装必填），向导 POST 必须携带一致的 ``bootstrap_token``，防未初始化时
-   被任意访问者抢占管理员；**未配置该变量时 fail-closed**：POST 一律 403，
-   不再保留「无凭据放行」的旧行为，消除新装部署的抢注窗口（GET status
-   只读端点不受影响，仍只返回 ``setup_completed`` 布尔值）；
+5. **部署者凭据（P0-4 + 初始化码双轨）**：向导 POST 必须携带部署者凭据
+   ``bootstrap_token``，防未初始化时被任意访问者抢占管理员。凭据双轨：
+   部署者显式设置 ``SETUP_BOOTSTRAP_TOKEN`` 时以它为准（强口径，码模式
+   关闭）；未设置时服务自生成一次性随机初始化码，写日志（醒目分隔行）
+   并落盘 ``/data/setup_code.txt``（路径可由 ``AETRIX_SETUP_CODE_FILE``
+   覆盖），向导改输该码，码一次性、建完管理员即删文件作废。两种口径
+   都不保留「无凭据放行」，抢注窗口不存在（GET status 只读端点不受
+   凭据影响，另回 ``bootstrap_mode`` 供前端提示部署者去哪拿凭据）；
 6. **跨进程互斥（P0-5）**：``threading.Lock`` 只在进程内有效，多 worker 下
    两个进程可同时通过检查并创建不同用户名的管理员。改用 PG advisory lock
    （SQLite 沿用进程内锁）把「检查→创建→置旗」做成临界区。
@@ -68,6 +71,60 @@ SETUP_COMPLETED_DESC = "首次运行向导是否已完成（True 后初始化入
 # 实例不受影响：POST 本就因 setup_completed 永久 403，管理员走正常登录。
 def _bootstrap_token() -> str:
     return (os.getenv("SETUP_BOOTSTRAP_TOKEN") or "").strip()
+
+
+# 初始化码双轨（部署体验，插件体系一期）：未配置 SETUP_BOOTSTRAP_TOKEN
+# 时启用。码只在「尚无管理员」期间存在，建完即删；比对走
+# secrets.compare_digest；生成/读取的并发用独占创建收敛到一份。
+def _setup_code_path() -> str:
+    return (os.getenv("AETRIX_SETUP_CODE_FILE") or "").strip() \
+        or "/data/setup_code.txt"
+
+
+def get_or_create_setup_code() -> str:
+    """取当前初始化码；不存在则生成一份并醒目写日志 + 落盘。"""
+    import secrets as _secrets
+
+    path = _setup_code_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            existing = fh.read().strip()
+        if existing:
+            return existing
+    except OSError:
+        pass
+    code = _secrets.token_urlsafe(18)
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "x", encoding="utf-8") as fh:
+            fh.write(code + "\n")
+    except FileExistsError:
+        # 并发下别人先写了：以盘上那份为准
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return fh.read().strip() or code
+        except OSError:
+            return code
+    except OSError:
+        logger.warning("初始化码落盘失败（%s），仅以日志为准", path,
+                       exc_info=True)
+    logger.warning(
+        "\n==================== Aetrix 初始化码 ====================\n"
+        "首次运行向导初始化码：%s\n"
+        "（未配置 SETUP_BOOTSTRAP_TOKEN 时凭此码建第一个管理员；"
+        "码同时保存在 %s，建完即作废）\n"
+        "==========================================================",
+        code, path)
+    return code
+
+
+def _discard_setup_code() -> None:
+    try:
+        os.remove(_setup_code_path())
+    except OSError:
+        pass
 
 
 # P0-5 修复：跨进程的 setup 互斥锁。
@@ -169,7 +226,12 @@ def _mark_setup_completed(db: Session) -> None:
 @router.get("/status")
 def setup_status(db: Session = Depends(get_db)) -> dict:
     """向导状态：前端进 /admin/ 前先问一次，决定去向导页还是登录页。"""
-    return {"setup_completed": is_setup_completed(db)}
+    completed = is_setup_completed(db)
+    mode = "token" if _bootstrap_token() else "code"
+    if not completed and mode == "code":
+        # 码模式下提前生成：部署者打开向导时码已在日志与盘上可取
+        get_or_create_setup_code()
+    return {"setup_completed": completed, "bootstrap_mode": mode}
 
 
 class SetupRequest(BaseModel):
@@ -201,41 +263,34 @@ def setup_first_admin(
         )
         raise HTTPException(status_code=429, detail="尝试过于频繁，请稍后再试")
 
-    # P0-4 修复：部署者凭据。请求必须携带与 SETUP_BOOTSTRAP_TOKEN 一致的
-    # bootstrap_token，否则任何能访问该接口的人都可在管理员完成初始化前
-    # 抢先创建管理员并永久关闭向导。
-    # fail-closed：服务端未配置 SETUP_BOOTSTRAP_TOKEN 时一律 403——旧行为是
-    # 无凭据放行，新装部署在部署者配好 token 前存在抢注窗口，故硬拒绝；
-    # 部署者配置该变量并重启后即可正常走向导（或改用 scripts/create_admin.py
-    # 直接建管理员）。已初始化完成的实例 POST 本就永久 403，不受影响。
-    expected_token = _bootstrap_token()
-    if not expected_token:
-        logger.warning(
-            "SETUP_BOOTSTRAP_TOKEN 未设置：向导 POST 已按 fail-closed 拒绝；"
-            "新装部署必须配置该环境变量后才能通过向导建第一个管理员"
-        )
-        record_event(
-            db, username=request.username.strip(), ip=log_ip(http_request),
-            agent=user_agent(http_request), success=False, reason="admin_setup_failed",
-            detail="服务器未配置 SETUP_BOOTSTRAP_TOKEN，向导已禁用（fail-closed）",
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="服务器未配置 SETUP_BOOTSTRAP_TOKEN，初始化向导已禁用："
-                   "请部署者先在环境变量中设置该令牌再重试",
-        )
-    provided = (request.bootstrap_token or "").strip()
-    # secrets.compare_digest 防时序攻击
+    # P0-4 + 初始化码双轨：部署者凭据。两种口径都要求请求携带凭据，
+    # 不保留无凭据放行：
+    # - 配了 SETUP_BOOTSTRAP_TOKEN → 强口径，以它为准，码模式关闭；
+    # - 没配 → 服务自生成的初始化码（日志 + /data/setup_code.txt）。
     import secrets
-    if not provided or not secrets.compare_digest(provided, expected_token):
+
+    expected_token = _bootstrap_token()
+    provided = (request.bootstrap_token or "").strip()
+    if expected_token:
+        credential_ok = bool(provided) and secrets.compare_digest(
+            provided, expected_token)
+        fail_detail = "bootstrap token 缺失或错误"
+        fail_message = "初始化需要部署者凭据（bootstrap token）"
+    else:
+        credential_ok = bool(provided) and secrets.compare_digest(
+            provided, get_or_create_setup_code())
+        fail_detail = "初始化码缺失或错误"
+        fail_message = ("初始化需要初始化码（见服务器日志或 "
+                        "/data/setup_code.txt）")
+    if not credential_ok:
         record_event(
             db, username=request.username.strip(), ip=log_ip(http_request),
             agent=user_agent(http_request), success=False, reason="admin_setup_failed",
-            detail="bootstrap token 缺失或错误",
+            detail=fail_detail,
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="初始化需要部署者凭据（bootstrap token）",
+            detail=fail_message,
         )
 
     # （限流检查已移到本函数开头，见 P1-2）
@@ -267,6 +322,7 @@ def setup_first_admin(
             raise HTTPException(status_code=400, detail=str(exc))
 
         _mark_setup_completed(db)
+        _discard_setup_code()  # 初始化码一次性：建完即作废
         user_id = user.id
 
     record_event(
