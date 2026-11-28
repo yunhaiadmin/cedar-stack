@@ -1851,6 +1851,22 @@ class TmdbClient:
     def configured(self) -> bool:
         return bool(self.api_keys)
 
+    # ---- 榜单（动态媒体库用，2026-11-28）：三个薄方法共用 _get 的
+    # key 轮询/限速/熔断基础设施，返回原始 payload（含 results 有序列表）；
+    # 未配置/阴性返回 None，瞬态失败照 _get 口径抛 TmdbTransientError。
+    def trending(self, media_kind: str = "all", window: str = "week",
+                 page: int = 1) -> Optional[dict]:
+        """趋势榜：media_kind ∈ movie/tv/all，window ∈ day/week。"""
+        return self._get(f"/trending/{media_kind}/{window}", {"page": page})
+
+    def popular(self, media_kind: str = "movie", page: int = 1) -> Optional[dict]:
+        """热门榜：media_kind ∈ movie/tv（TMDB 无 all 端点）。"""
+        return self._get(f"/{media_kind}/popular", {"page": page})
+
+    def top_rated(self, media_kind: str = "movie", page: int = 1) -> Optional[dict]:
+        """高分榜：media_kind ∈ movie/tv（TMDB 无 all 端点）。"""
+        return self._get(f"/{media_kind}/top_rated", {"page": page})
+
     def stats(self) -> dict:
         """运行观测：实际限速、429 次数、网络重试/失败、Tier 2 短路次数（v2.42.9）
 

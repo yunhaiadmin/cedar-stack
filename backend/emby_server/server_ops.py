@@ -239,7 +239,8 @@ def ops_snapshot(db: Session, server, *, include_unassigned: bool = False,
     for run in runs:
         run["library_name"] = names.get(run.get("library_id"), "")
 
-    enabled = [lib for lib in targets if lib.is_enabled and not getattr(lib, "is_virtual", False)]
+    enabled = [lib for lib in targets if lib.is_enabled and not getattr(lib, "is_virtual", False)
+               and getattr(lib, "kind", None) != "dynamic"]
     notes = _notes(server, targets, unassigned, enabled, include_unassigned, runs)
 
     return {
@@ -315,6 +316,9 @@ def scan_plan(db: Session, server, include_unassigned: bool = False) -> dict:
         entry = {"id": lib.id, "name": lib.name}
         if getattr(lib, "is_virtual", False):
             skipped.append({**entry, "reason": "虚拟库没有自己的目录"})
+            continue
+        if getattr(lib, "kind", None) == "dynamic":
+            skipped.append({**entry, "reason": "动态库没有自己的目录"})
             continue
         if not lib.is_enabled:
             skipped.append({**entry, "reason": "已停用"})

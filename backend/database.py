@@ -1174,6 +1174,17 @@ def _auto_migrate():
         ("emby_libraries", [
             ("cms_area_bucket", "VARCHAR(20)", "NULL"),
         ]),
+        # 动态媒体库（kind='dynamic'，2026-11-28）：规则 + 刷新状态六列。
+        # 老库补列后全为 NULL（= 非动态库 / 从未刷新），其余形态行为
+        # 逐字不变（见 emby_server.dynamic_library）。
+        ("emby_libraries", [
+            ("dynamic_rule", "TEXT", "NULL"),
+            ("last_refresh_at", "DATETIME", "NULL"),
+            ("last_refresh_status", "VARCHAR(20)", "NULL"),
+            ("last_refresh_error", "VARCHAR(500)", "NULL"),
+            ("next_refresh_at", "DATETIME", "NULL"),
+            ("refresh_stats", "TEXT", "NULL"),
+        ]),
         # 多版本展示合并每库开关（N4-3，照 Nova mergeSame/enableMerge）：
         # 老库补列后 merge_same=1（同库并组，与升级前行为逐字一致）、
         # enable_merge=0（跨库不并组，Nova 缺省）。只管展示层分组，

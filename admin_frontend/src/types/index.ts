@@ -998,6 +998,87 @@ export interface LibraryPathEntry {
   raw: string
 }
 
+/** 动态媒体库规则（后端 dynamic_library.normalize_rule 口径，字段一一对应） */
+export interface DynamicRule {
+  version?: number
+  content_types: string[]
+  source_library_ids: number[]
+  chart: {
+    source: string
+    media_kind: string
+    window?: string | null
+    pages: number
+  } | null
+  filters: {
+    genres: string[]
+    year_min: number | null
+    year_max: number | null
+    rating_min: number | null
+    person_tmdb_id: string | null
+    person_name: string | null
+    media_sources: string[]
+    resolutions: string[]
+  }
+  sort: string
+  limit: number
+  refresh: { mode: string; time: string; weekday: number }
+}
+
+/** 动态库刷新统计（三段口径：榜单返回 → 本地命中 → 条件后 → 实取） */
+export interface DynamicRefreshStats {
+  chart_returned: number
+  matched_local: number
+  after_filters: number
+  total: number
+}
+
+/** 动态库状态块（列表回显 / 建库 / 刷新响应共用） */
+export interface DynamicLibraryState {
+  rule: DynamicRule | null
+  last_refresh_at: string | null
+  last_refresh_status: string | null
+  last_refresh_error: string | null
+  next_refresh_at: string | null
+  member_count: number
+  refresh_stats: DynamicRefreshStats | null
+}
+
+/** 动态库建库表单字典（后端注册表下发，不可用源置灰带原因） */
+export interface DynamicSourcesPayload {
+  charts: {
+    id: string
+    name: string
+    available: boolean
+    reason: string | null
+    media_kinds: string[]
+    windows: string[]
+  }[]
+  genres: string[]
+  media_sources: string[]
+  resolutions: string[]
+  sorts: { value: string; label: string }[]
+  refresh_modes: { value: string; label: string }[]
+  libraries: { id: number; name: string }[]
+  hard_limit: number
+  default_limit: number
+}
+
+/** 动态库预览取样（前 30 名海报墙） */
+export interface DynamicPreviewResult {
+  total: number
+  stats: DynamicRefreshStats
+  items: {
+    item_id: number
+    guid: string
+    name: string
+    production_year: number | null
+    community_rating: number | null
+    item_type: string
+    rank: number
+    poster_url: string | null
+  }[]
+}
+
 /** 提交给后端的路径（只有这三项；label / mount_name / raw 都是回显用的） */
 export interface LibraryPathInput {
   path: string
@@ -1073,6 +1154,10 @@ export interface EmbyLibrary {
   /** 按发行平台自动生成的虚拟媒体库（无自己的目录） */
   is_virtual?: boolean
   platform?: string | null
+  /** 库形态：local / applecms / dynamic（动态媒体库，2026-11-28） */
+  kind?: string
+  /** 动态库状态块（仅 kind='dynamic' 有值，其余为 null） */
+  dynamic?: DynamicLibraryState | null
   /** 绑定的 115 账号配置档（不填则回退默认账号 / 服务器级 PAN115_COOKIE） */
   account_115_id?: number | null
   /**

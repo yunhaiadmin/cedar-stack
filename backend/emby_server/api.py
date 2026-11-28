@@ -2741,7 +2741,8 @@ def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
     _proj = None
     if list_projection.enabled() and not identity_gate.gate_enabled():
         _proj_ids = [lib.id for lib in libs
-                     if not bool(getattr(lib, "is_virtual", False))]
+                     if not bool(getattr(lib, "is_virtual", False))
+                     and getattr(lib, "kind", None) != "dynamic"]
         _proj = list_projection.load_projection(db, _proj_ids)
         if _proj is None and _proj_ids:
             logger.warning("媒体库列表投影不可用（缺行/过期/读错），整包回落现算")
@@ -2776,6 +2777,14 @@ def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
         # 虚拟媒体库（按发行平台生成）：只在总开关 + 该库开启时才出现在客户端
         if is_virtual and not virtual_on:
             continue
+        is_dynamic = getattr(lib, "kind", None) == "dynamic"
+        # 动态媒体库（2026-11-28）：总开关关时整类不出（与虚拟库同口径）；
+        # 可见范围与普通库同口径——上面的 allowed（library_scope）已统一过滤。
+        if is_dynamic:
+            from backend.emby_server import dynamic_library as _dyn_views
+
+            if not _dyn_views.dynamic_libraries_enabled():
+                continue
         # 媒体库封面：有 cover_path 才给 Primary 标记，客户端才会去拉 /Images/Primary。
         # 虚拟库无 cover_path 时派生封面（借代表
         # 海报 / 回退首个有海报成员 / SVG 占位），走同一 Primary 口径；
@@ -2783,8 +2792,13 @@ def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
         # 恒等于旧的 cover_path 条件）。
         cover_path = getattr(lib, "cover_path", None)
         primary_aspect = 0.6666667 if cover_path else None
-        if not cover_path and is_virtual:
-            _derived = library_covers.resolve_virtual_library_cover(db, lib)
+        if not cover_path and (is_virtual or is_dynamic):
+            # 动态库与虚拟库同口径派生封面（借当前成员第一名海报）
+            _derived = (
+                library_covers.resolve_virtual_library_cover(db, lib)
+                if is_virtual else
+                library_covers.resolve_dynamic_library_cover(db, lib)
+            )
             if _derived["source"] in ("borrow", "fallback"):
                 cover_tag = _derived["tag"]
                 image_tags = {"Primary": cover_tag}
@@ -2797,9 +2811,12 @@ def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
                 cover_tag = _library_cover_tag(cover_path)
                 image_tags = {}
         else:
-            cover_tag = _proj[lib.id].cover_tag if (_proj is not None and not is_virtual) else _library_cover_tag(cover_path)
+            cover_tag = _proj[lib.id].cover_tag if (_proj is not None and not is_virtual and not is_dynamic) else _library_cover_tag(cover_path)
             image_tags = {"Primary": cover_tag} if cover_path else {}
-        child_count = count_virtual_items(db, lib) if is_virtual else (_proj[lib.id].child_count if _proj is not None else _library_item_count(db, lib))
+        # 动态库的 ChildCount 就是成员快照行数（刷新时回写 item_count）
+        child_count = count_virtual_items(db, lib) if is_virtual else (
+            int(lib.item_count or 0) if is_dynamic else
+            (_proj[lib.id].child_count if _proj is not None else _library_item_count(db, lib)))
         # 虚拟库跨电影/剧集聚合，统一按 mixed 上报，客户端才能正常当普通文件夹浏览
         collection_type = "mixed" if is_virtual else lib.collection_type
         # 字段集对照官方 CollectionFolder BaseItemDto（Jellyfin DtoService，
@@ -3527,6 +3544,7 @@ def _query_items(request: Request, user: models.WebUser, db: Session, base: str)
                 em.MediaItem.merged_into_id.is_(None))
         )
 
+    _dynamic_rank_order = False  # 动态库 ParentId 分支命中且未指定排序时置真
     if parent_id:
         parent = db.query(em.MediaItem).filter(em.MediaItem.guid == parent_id).first()
         if parent:
@@ -3568,6 +3586,27 @@ def _query_items(request: Request, user: models.WebUser, db: Session, base: str)
                         query.filter(platform_cond) if platform_cond is not None
                         else query.filter(em.MediaItem.id == -1)
                     )
+                elif getattr(lib, "kind", None) == "dynamic":
+                    # 动态媒体库（2026-11-28）：成员 = 快照表当前代；总开关关
+                    # 或库停用时直达 404（与虚拟库同口径）。成员随后照旧过
+                    # _scope_items 按原库 library_scope 过滤——看不到原库就
+                    # 看不到该成员，权限自动沿用、零新逻辑。
+                    from backend.emby_server import dynamic_library as _dyn_items
+
+                    if not (_dyn_items.dynamic_libraries_enabled()
+                            and lib.is_enabled):
+                        raise HTTPException(status_code=404, detail="Not found")
+                    gen = _dyn_items.current_generation(db, lib.id)
+                    query = query.join(
+                        em.DynamicLibraryItem,
+                        em.DynamicLibraryItem.item_id == em.MediaItem.id,
+                    ).filter(
+                        em.DynamicLibraryItem.library_id == lib.id,
+                        em.DynamicLibraryItem.generation == gen,
+                    )
+                    if not q.get("SortBy"):
+                        # 客户端没指定排序：按成员 rank（榜单序）出
+                        _dynamic_rank_order = True
                 else:
                     query = query.filter(em.MediaItem.library_id == lib.id)
                 if not explicit_types:
@@ -3738,6 +3777,10 @@ def _query_items(request: Request, user: models.WebUser, db: Session, base: str)
         order_cols.append(c.desc() if _desc else c.asc())
     if not order_cols:
         order_cols = [em.MediaItem.sort_name.asc()]
+
+    if _dynamic_rank_order:
+        # 动态库成员按快照 rank 出（榜单序）；显式 SortBy 时不进这里
+        order_cols = [em.DynamicLibraryItem.rank.asc(), em.MediaItem.id.asc()]
 
     if search and not random_sort:
         # 搜索时按相关度排版。旧实现只用 SQL LIKE 过滤 + 按名称排序，

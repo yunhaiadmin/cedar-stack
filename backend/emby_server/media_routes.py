@@ -416,6 +416,21 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
                     media_type="image/svg+xml",
                     headers={"Cache-Control": "private, max-age=86400"},
                 )
+        if lib is not None and getattr(lib, "kind", None) == "dynamic":
+            # 动态库无显式封面：派生封面与 Views 同口径（借当前代 rank
+            # 首位有海报成员 / SVG 占位）；借来的条目在下方统一过可见性校验。
+            _derived = _lc.resolve_dynamic_library_cover(db, lib)
+            if _derived["source"] == "borrow":
+                _derived_item = db.query(em.MediaItem).filter(
+                    em.MediaItem.id == _derived["item_id"]).first()
+                if _derived_item is None:
+                    raise HTTPException(status_code=404, detail="Item not found")
+            elif _derived["source"] == "svg":
+                return Response(
+                    content=_lc.SVG_PLACEHOLDER_BYTES,
+                    media_type="image/svg+xml",
+                    headers={"Cache-Control": "private, max-age=86400"},
+                )
     item = _derived_item if _derived_item is not None else db.query(em.MediaItem).filter(em.MediaItem.guid == item_id).first()
     if not item:
         if image_type == "Primary" and item_id.isdigit():
