@@ -79,6 +79,9 @@ class EventBus:
                 else:
                     self._subs.pop(event_type, None)
 
+    def has_subscribers(self, event_type: str) -> bool:
+        return bool(self._subs.get(event_type))
+
     def subscriptions(self) -> dict:
         with self._lock:
             return {et: [pid for pid, _ in entries]
@@ -124,10 +127,24 @@ class EventBus:
 bus = EventBus()
 
 
+def _lazy_load_subscribers(event_type: str) -> None:
+    try:
+        from backend.plugins import host
+
+        host.ensure_event_subscribers(event_type)
+    except Exception:  # noqa: BLE001 - 懒加载失败不许拖垮发布方主链路
+        logger.warning("事件订阅者懒加载失败 type=%s", event_type, exc_info=True)
+
+
 def publish(event_type: str, payload: Optional[dict] = None,
             session=None) -> int:
     """核心侧发布入口：永不抛，失败只记日志、返回 0。"""
     try:
+        # 发布点所在进程若从未跑过宿主装配（如某些独立入口/脚本），
+        # 无订阅者时按需装配内置订阅者，与生产装配后行为一致；
+        # 已装配时这里只是一次字典查询，开销可忽略。
+        if not bus.has_subscribers(event_type):
+            _lazy_load_subscribers(event_type)
         return bus.publish(event_type, payload, session=session)
     except Exception:  # noqa: BLE001
         logger.warning("插件事件发布异常 event=%s", event_type, exc_info=True)

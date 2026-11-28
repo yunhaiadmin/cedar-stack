@@ -245,6 +245,10 @@ class PluginHost:
         with self._lock:
             entry = self._metadata.get(source_id)
         if entry is None:
+            ensure_metadata_source(source_id)
+            with self._lock:
+                entry = self._metadata.get(source_id)
+        if entry is None:
             return None
         plugin_id, provider = entry
         if not registry.is_enabled(None, plugin_id):
@@ -314,4 +318,43 @@ class PluginHost:
 
 
 #: 进程内单例
+def ensure_event_subscribers(event_type: str) -> None:
+    """publish 时兜底：装配声明了 events 能力的内置插件（未禁用的）。
+
+    未跑过装配的进程（独立入口/脚本/测试）用到时按需装配，行为与生产
+    装配后一致；已装配的插件直接跳过，重复调用开销可忽略。"""
+    from backend.plugins.builtin import BUILTIN_MANIFESTS
+
+    for entry in BUILTIN_MANIFESTS:
+        manifest = entry["manifest"]
+        pid = manifest["id"]
+        if "events" not in (manifest.get("capabilities") or []):
+            continue
+        if pid in host._registered:
+            continue
+        try:
+            if registry.is_enabled(None, pid):
+                host._load_one(pid)
+        except Exception:  # noqa: BLE001
+            logger.warning("事件订阅者懒装配失败 plugin=%s", pid, exc_info=True)
+
+
+def ensure_metadata_source(source_id: str) -> None:
+    """元数据门面兜底：装配声明了 metadata 能力的内置插件（未禁用的）。"""
+    from backend.plugins.builtin import BUILTIN_MANIFESTS
+
+    for entry in BUILTIN_MANIFESTS:
+        manifest = entry["manifest"]
+        pid = manifest["id"]
+        if "metadata" not in (manifest.get("capabilities") or []):
+            continue
+        if pid in host._registered:
+            continue
+        try:
+            if registry.is_enabled(None, pid):
+                host._load_one(pid)
+        except Exception:  # noqa: BLE001
+            logger.warning("元数据提供方懒装配失败 plugin=%s", pid, exc_info=True)
+
+
 host = PluginHost()
