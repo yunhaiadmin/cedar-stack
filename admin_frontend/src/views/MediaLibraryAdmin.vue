@@ -18,12 +18,15 @@
  * 单集多版本合并（按库或全部库）。后端端点 /api/admin/media/versions*
  * 与 /media/episode-versions/merge，操作后端自带审计。
  *
- * 布局纪律：本页就是媒体库设置的收纳面，封面策略、条目图覆盖与
- * 多版本管理在此分组呈现，不另起导航入口与新页面。
+ * 下三：片头片尾标记——按条目 guid 查看片段表（章节派生 / 手动等
+ * 来源）、加手动片段、禁用自动片段（/api/admin/media-segments/*）。
+ *
+ * 布局纪律：本页就是媒体库设置的收纳面，封面策略、条目图覆盖、
+ * 多版本管理与片头片尾标记在此分组呈现，不另起导航入口与新页面。
  */
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowDown, ArrowUp, Image as ImageIcon, Layers } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, Clapperboard, Image as ImageIcon, Layers } from 'lucide-vue-next'
 import { PageHeader, SectionCard } from '@/components/ui'
 import DataTable from '@/components/DataTable.vue'
 import type { DataColumn } from '@/components/DataTable.vue'
@@ -41,6 +44,13 @@ import {
   type ArtworkOverrideRow,
   type MediaVersionRow,
 } from '@/api/admin'
+import {
+  createItemSegment,
+  deleteSegment,
+  fetchItemSegments,
+  setSegmentSuppressed,
+  type MediaSegmentRow,
+} from '@/api/mediaSegments'
 import type { EmbyLibrary } from '@/types'
 
 const STRATEGY_META: Record<string, { label: string; desc: string }> = {
@@ -351,6 +361,129 @@ onMounted(() => {
   void loadOverrides()
   void loadLibraries()
 })
+
+// ---- 片头片尾标记（Media Segments 一期）：按条目 guid 查看全部片段、
+// 加手动片段（manual 优先级最高）、删手动片段、禁用 / 恢复自动片段。
+const SEGMENT_TYPE_LABEL: Record<string, string> = {
+  intro: '片头 Intro',
+  recap: '前情 Recap',
+  outro: '片尾 Outro',
+  preview: '预告 Preview',
+  commercial: '广告 Commercial',
+}
+const SEGMENT_SOURCE_LABEL: Record<string, string> = {
+  manual: '手动',
+  fixed: '固定规则',
+  chapter: '章节派生',
+  theintrodb: 'TheIntroDB',
+  introdb: 'IntroDB',
+  fingerprint: '音频指纹',
+}
+
+const segmentColumns: DataColumn[] = [
+  { key: 'SegmentType', label: '类型', width: 130, mobile: 'title' },
+  { key: 'range', label: '起止（分:秒）', width: 170 },
+  { key: 'Source', label: '来源', width: 110 },
+  { key: 'state', label: '状态', width: 110 },
+  { key: 'actions', label: '操作', width: 170 },
+]
+
+const segGuid = ref('')
+const segItemName = ref('')
+const segRows = ref<MediaSegmentRow[]>([])
+const segLoading = ref(false)
+const segQueried = ref(false)
+const segFormType = ref('intro')
+const segFormStart = ref<number | null>(null)
+const segFormEnd = ref<number | null>(null)
+const segSaving = ref(false)
+
+const TICKS_PER_SECOND = 10_000_000
+
+function formatTicks(ticks: number | null | undefined): string {
+  if (ticks === null || ticks === undefined) return '片尾'
+  const total = Math.floor(ticks / TICKS_PER_SECOND)
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+async function loadSegments() {
+  const guid = segGuid.value.trim()
+  if (!guid) {
+    ElMessage.warning('先填条目 guid')
+    return
+  }
+  segLoading.value = true
+  try {
+    const d = await fetchItemSegments(guid)
+    segItemName.value = d.item?.name ?? ''
+    segRows.value = d.items ?? []
+    segQueried.value = true
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '片段加载失败')
+  } finally {
+    segLoading.value = false
+  }
+}
+
+async function submitSegment() {
+  const guid = segGuid.value.trim()
+  if (!guid) {
+    ElMessage.warning('先填条目 guid')
+    return
+  }
+  if (segFormStart.value === null || segFormStart.value < 0) {
+    ElMessage.warning('起点秒数必填')
+    return
+  }
+  // 片尾可不填终点（= 播到文件结束）；其余类型终点必填且须大于起点
+  const endTicks =
+    segFormEnd.value === null ? null : Math.round(segFormEnd.value * TICKS_PER_SECOND)
+  if (segFormType.value !== 'outro' && endTicks === null) {
+    ElMessage.warning('除片尾外，终点秒数必填')
+    return
+  }
+  segSaving.value = true
+  try {
+    await createItemSegment(guid, {
+      segment_type: segFormType.value,
+      start_ticks: Math.round(segFormStart.value * TICKS_PER_SECOND),
+      end_ticks: endTicks,
+    })
+    ElMessage.success('手动片段已保存（同类型重复提交即更新）')
+    await loadSegments()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '保存失败')
+  } finally {
+    segSaving.value = false
+  }
+}
+
+async function removeSegment(row: MediaSegmentRow) {
+  try {
+    await ElMessageBox.confirm('删除这条手动片段？', '确认', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteSegment(row.Id)
+    ElMessage.success('已删除')
+    await loadSegments()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
+  }
+}
+
+async function toggleSegmentSuppressed(row: MediaSegmentRow) {
+  try {
+    await setSegmentSuppressed(row.Id, !row.IsSuppressed)
+    ElMessage.success(row.IsSuppressed ? '已恢复下发' : '已禁用，不再下发')
+    await loadSegments()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  }
+}
 </script>
 
 <template>
@@ -483,6 +616,65 @@ onMounted(() => {
         </el-form-item>
       </el-form>
       <p v-if="mergeResult" class="ml-note">上次执行结果：{{ mergeResult }}</p>
+    </SectionCard>
+
+    <SectionCard title="片头片尾标记" :icon="Clapperboard">
+      <p class="ml-note">按条目 guid 查看全部片段（章节派生 / 手动等来源）：手动片段优先级最高；自动片段不对可禁用，禁用后不再下发、也不会被重新探测复活。时间按秒填，片尾可不填终点（播到文件结束）。</p>
+      <el-form label-position="top" class="ml-form" @submit.prevent="loadSegments">
+        <el-form-item label="条目 guid（条目详情页地址中的 id）">
+          <el-input v-model="segGuid" placeholder="如 37a142b6546280b8a4f04147e41336af" clearable @keyup.enter="loadSegments" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="segLoading" @click="loadSegments">查询片段</el-button>
+          <span v-if="segQueried && segItemName" class="ml-note-inline" style="margin-left: 12px">{{ segItemName }}</span>
+        </el-form-item>
+      </el-form>
+      <DataTable
+        v-if="segQueried"
+        :columns="segmentColumns"
+        :rows="segRows"
+        :loading="segLoading"
+        row-key="Id"
+        empty="该条目暂无片段（未探到命名章节、也未手动标记）"
+      >
+        <template #cell-SegmentType="{ row }">
+          {{ SEGMENT_TYPE_LABEL[row.SegmentType] ?? row.SegmentType }}
+        </template>
+        <template #cell-range="{ row }">
+          {{ formatTicks(row.StartTicks) }} – {{ formatTicks(row.EndTicks) }}
+        </template>
+        <template #cell-Source="{ row }">
+          {{ SEGMENT_SOURCE_LABEL[row.Source] ?? row.Source }}
+          <span v-if="row.SourceDetail" class="ml-note-inline">（{{ row.SourceDetail }}）</span>
+        </template>
+        <template #cell-state="{ row }">
+          <el-tag v-if="row.IsSuppressed" type="danger" size="small">已禁用</el-tag>
+          <el-tag v-else type="success" size="small">下发中</el-tag>
+        </template>
+        <template #cell-actions="{ row }">
+          <el-button v-if="row.Source === 'manual'" type="danger" link @click="removeSegment(row)">删除</el-button>
+          <el-button v-else link @click="toggleSegmentSuppressed(row)">
+            {{ row.IsSuppressed ? '恢复' : '禁用' }}
+          </el-button>
+        </template>
+      </DataTable>
+
+      <el-form label-position="top" class="ml-form" style="margin-top: 20px" @submit.prevent="submitSegment">
+        <el-form-item label="片段类型">
+          <el-select v-model="segFormType">
+            <el-option v-for="(label, key) in SEGMENT_TYPE_LABEL" :key="key" :label="label" :value="key" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="起点（秒）">
+          <el-input-number v-model="segFormStart" :min="0" :step="1" placeholder="如 62" />
+        </el-form-item>
+        <el-form-item label="终点（秒，片尾可空）">
+          <el-input-number v-model="segFormEnd" :min="0" :step="1" placeholder="如 152" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="segSaving" @click="submitSegment">保存手动片段</el-button>
+        </el-form-item>
+      </el-form>
     </SectionCard>
   </div>
 </template>
