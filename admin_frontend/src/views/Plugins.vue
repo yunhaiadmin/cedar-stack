@@ -202,7 +202,7 @@ onMounted(load)
           <el-switch
             :model-value="row.status === 'enabled'"
             :loading="switching === row.id"
-            @change="(v) => toggle(row, v)"
+            @change="(v: string | number | boolean) => toggle(row, v)"
           />
         </template>
         <template #cell-actions="{ row }">
