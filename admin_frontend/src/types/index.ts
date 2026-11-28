@@ -227,6 +227,31 @@ export interface RegistrationCode {
   expires_at: string | null
   used_by: { id: number; username: string }[]
   created_at: string
+  /** 批次（2026-11-29 参数补全）：生成时整批共用 batch_id，batch_name 为批次命名 */
+  batch_id?: string | null
+  batch_name?: string | null
+  /** 生效起始时间（NULL = 立即生效） */
+  starts_at?: string | null
+  /** 每人限领（0/NULL = 不限；站内一人一批一码是硬规则，实际每人每批最多 1 张） */
+  per_user_limit?: number | null
+}
+
+/** 会员卡码批次聚合（GET /registration-codes/batches） */
+export interface CodeBatch {
+  batch_id: string
+  batch_name: string | null
+  total: number
+  used: number
+  active: number
+  code_type: CodeType
+  code_type_name: string
+  reward_type: string
+  realm_id: number | null
+  realm_name: string
+  created_by: number | null
+  created_by_name: string
+  first_created_at: string | null
+  last_created_at: string | null
 }
 
 export interface CodeTypeStat {

@@ -14,19 +14,24 @@
  * v2.55：桌面侧边栏可折叠成 68px 图标条（顶栏按钮切换、localStorage 记住状态、
  * 折叠时文字靠 title 悬停提示；≤1024px 抽屉形态一字未动）。
  *
+ * 改版批 0+1（2026-11-29）：侧栏默认只显示常驻项（16 项），其余 29 项收进
+ * 每组底部的「展开全部」入口（点开露出本组其余全部、可再收起）；页面与路由
+ * 一个不删，命令面板照常能搜到全部页面。当前路由落在收起项上时该组自动展开
+ * 并高亮当前项；展开状态记 localStorage。顶栏快捷入口不在此批范围，不动。
+ *
  * v2.25.0：一级导航按**交付链**重组（仪表盘 / 用户与账号 / 媒体与交付 / 求片与内容 /
  * 运营中心 / 服务支持 / 系统与审计）——“多服”不再是要先理解的一级概念：
  * 服与线路的归属关系在「服务器」页按范围看，顶栏那个切换器只管当前作用域。
  * 所有页面路径一个字没动（旧收藏、外部链接照旧打开），改的只是分组与名称。
  */
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { RouterView, RouterLink, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { toAdminError } from '@/utils/errorMessage'
 import {
   LayoutDashboard, Users, Package, Ticket, Settings, Server,
-  Menu, X, ChevronDown, RefreshCw, LogOut, KeyRound, ExternalLink,
+  Menu, X, ChevronDown, ChevronUp, RefreshCw, LogOut, KeyRound, ExternalLink,
   CheckCircle2, Route as RealmIcon, Lock, Search, Wallet, Crown, MessageSquareDashed, Link2,
   TriangleAlert, ScrollText, Smartphone, MonitorCog, MonitorOff, ShieldAlert, Ban, Library, Eye,
   Image as ImageIcon,
@@ -280,6 +285,92 @@ function groupOf(path: string): NavGroup | undefined {
 
 /** 当前路由所在分组 */
 const activeGroup = computed(() => groupOf(canonicalPath.value))
+
+// ==================== 侧栏常驻 + 组内展开（改版批 0+1，2026-11-29 用户亲点） ====================
+
+/** 常驻项：默认显示在侧栏的 16 项；其余 29 项收进组底「展开全部」。
+ * 用户亲点的常驻 15 项 + 「设备与安全」（两边都没列出，放常驻），
+ * 16 常驻 + 29 展开 = 45 项，页面与路由一个不少。 */
+const RESIDENT_PATHS = new Set([
+  '/', '/users', '/subscriptions', '/devices', '/orders', '/goods',
+  '/wallet', '/invitations', '/agents', '/teams', '/tickets',
+  '/media-seek', '/emby', '/servers', '/settings', '/health',
+])
+
+function isResident(item: NavItem): boolean {
+  return RESIDENT_PATHS.has(item.path)
+}
+
+/** 手动展开的分组：记 localStorage（与折叠态同一口径），刷新后保持 */
+const NAV_EXPANDED_GROUPS_KEY = 'aetrix.admin.nav_expanded_groups'
+const expandedGroups = ref<Set<string>>(new Set())
+try {
+  const raw = localStorage.getItem(NAV_EXPANDED_GROUPS_KEY)
+  if (raw) {
+    const arr = JSON.parse(raw)
+    if (Array.isArray(arr)) {
+      expandedGroups.value = new Set(arr.filter((x): x is string => typeof x === 'string'))
+    }
+  }
+} catch {
+  /* 存取不可用时不拦使用，本次会话内仍可展开 */
+}
+
+function toggleGroupExpanded(group: NavGroup) {
+  const next = new Set(expandedGroups.value)
+  if (next.has(group.title)) next.delete(group.title)
+  else next.add(group.title)
+  expandedGroups.value = next
+  try {
+    localStorage.setItem(NAV_EXPANDED_GROUPS_KEY, JSON.stringify([...next]))
+  } catch {
+    /* 写不进去不影响本次切换 */
+  }
+}
+
+/** 当前路由对应的导航项（isActive 与高亮同一口径） */
+const activeItem = computed<NavItem | undefined>(() => {
+  for (const group of navGroups) {
+    const item = group.items.find((i) => isActive(i.path))
+    if (item) return item
+  }
+  return undefined
+})
+
+/** 某组是否展开：手动展开，或当前路由落在该组被收起的项上（自动展开，
+ * 不许出现「人在某页但菜单里找不到它」的状态） */
+function isGroupExpanded(group: NavGroup): boolean {
+  if (expandedGroups.value.has(group.title)) return true
+  return activeGroup.value === group && !!activeItem.value && !isResident(activeItem.value)
+}
+
+/** 仅因当前页自动展开时不给收起（收了当前页就从菜单里消失了）；
+ * 手动展开的随时可收。未展开时这个按钮是「展开」，不受影响。 */
+function canCollapseGroup(group: NavGroup): boolean {
+  if (expandedGroups.value.has(group.title)) return true
+  return !(activeGroup.value === group && !!activeItem.value && !isResident(activeItem.value))
+}
+
+/** 该组本该显示的项：常驻项 +（展开时）其余全部；折叠态（68px 图标条）不显示
+ * 展开入口，当前页若在收起项里，把它那一项也露出来当图标。 */
+function visibleItems(group: NavGroup): NavItem[] {
+  if (isGroupExpanded(group)) return group.items
+  const shown = group.items.filter(isResident)
+  if (
+    navCollapsed.value
+    && activeItem.value
+    && group.items.includes(activeItem.value)
+    && !isResident(activeItem.value)
+  ) {
+    return [...shown, activeItem.value]
+  }
+  return shown
+}
+
+/** 该组收进「展开全部」的项数（0 = 不显示入口） */
+function hiddenCount(group: NavGroup): number {
+  return group.items.length - group.items.filter(isResident).length
+}
 
 const pageTitle = computed(() => (route.meta.title as string) || '管理后台')
 const crumbGroup = computed(() => (activeGroup.value && activeGroup.value.title !== '概览' ? activeGroup.value.title : ''))
@@ -591,13 +682,27 @@ async function onRealmCommand(cmd: number | string) {
 
 const initial = computed(() => (auth.admin?.username || 'A').charAt(0).toUpperCase())
 
+/**
+ * 当前项滚入视野（菜单精简追加）：路由落在收起项上时组会自动展开，但该项仍可能在侧栏
+ * 可视区之下（比如 /codes 的「码管理」）；只在必要时滚（block: 'nearest'），本来就
+ * 看得见的项不动。展开是 localStorage 持久化的，刷新后同样处理。
+ */
+function scrollActiveIntoView() {
+  nextTick(() => {
+    document.querySelector('.nav-item.active')?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   // 当前服（服务端 active_realm_id 是权威来源）；失败不阻断后台，只是顶栏不显示服名
   realm.load().catch(() => undefined)
   // 管理员身份已由路由守卫里的 auth.ensureSession() 向 /auth/me 核对过（一次页面加载一次），
   // 这里不再重复请求一遍
+  scrollActiveIntoView()
 })
+
+watch(() => route.path, () => scrollActiveIntoView())
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -642,7 +747,7 @@ onUnmounted(() => {
         <section v-for="group in navGroups" :key="group.title" class="nav-section">
           <h2 class="nav-eyebrow">{{ group.title }}</h2>
           <RouterLink
-            v-for="item in group.items"
+            v-for="item in visibleItems(group)"
             :key="item.path"
             :to="item.path"
             class="nav-item"
@@ -655,6 +760,21 @@ onUnmounted(() => {
             <span class="nav-label">{{ item.label }}</span>
             <Lock v-if="item.superOnly && !isSuper" :size="12" class="nav-super" :title="SUPER_ONLY_HINT" />
           </RouterLink>
+          <!-- 组内展开（改版批 0+1）：默认只显示常驻项，其余收进这里；当前路由
+               在收起项上时该组自动展开，收起按钮随之置灰（见 canCollapseGroup）。 -->
+          <button
+            v-if="hiddenCount(group) > 0"
+            type="button"
+            class="nav-expand-toggle"
+            :disabled="isGroupExpanded(group) && !canCollapseGroup(group)"
+            :title="isGroupExpanded(group) && !canCollapseGroup(group) ? '当前页在展开项中，离开本页后可收起' : undefined"
+            :aria-expanded="isGroupExpanded(group)"
+            @click="toggleGroupExpanded(group)"
+          >
+            <ChevronDown v-if="!isGroupExpanded(group)" :size="14" />
+            <ChevronUp v-else :size="14" />
+            <span>{{ isGroupExpanded(group) ? '收起' : `展开全部（${hiddenCount(group)} 项）` }}</span>
+          </button>
         </section>
       </nav>
 
@@ -1153,6 +1273,34 @@ html[data-theme='light'] .nav-item:hover { background: rgba(17, 17, 17, 0.06); }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-super { color: var(--au-text-4); flex-shrink: 0; }
 .nav-item.active .nav-super { margin-right: 12px; }
+
+/* 组内展开入口（改版批 0+1）：默认只显示常驻项，其余收进组底这一个入口。
+   虚线描边 + 三级字，与导航项同圆角（--ax-radius-navitem）；仅因当前页
+   自动展开时置灰（收了当前页就从菜单里消失了）。折叠态（68px 图标条）
+   不显示入口，常驻项 + 当前页图标已在上面。 */
+.nav-expand-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  margin-top: 2px;
+  border: 1px dashed var(--au-border-strong);
+  border-radius: var(--ax-radius-navitem);
+  background: transparent;
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--au-fast) var(--au-ease), color var(--au-fast) var(--au-ease),
+    border-color var(--au-fast) var(--au-ease);
+}
+.nav-expand-toggle:hover { background: var(--au-surface); color: var(--au-text); border-color: var(--au-text-4); }
+.nav-expand-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+.nav-expand-toggle:focus-visible { outline: 2px solid var(--au-border-focus); outline-offset: 2px; }
+.nav-collapsed .nav-expand-toggle { display: none; }
 
 .sidebar-foot {
   padding: 12px;
