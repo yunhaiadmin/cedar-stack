@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Film, Server, HardDrive, ScanSearch, RefreshCcw, RefreshCw, Search, Settings2, History, Delete } from 'lucide-vue-next'
 
 const props = defineProps<{
@@ -34,7 +34,23 @@ const emit = defineEmits<{
   (e: 'scans'): void
   (e: 'remove'): void
   (e: 'order-save', value: number): void
+  (e: 'dyn-refresh'): void
+  (e: 'dyn-edit'): void
 }>()
+
+/** 动态库（kind='dynamic'）：无目录无扫描，状态看刷新而非扫描 */
+const isDynamic = computed(() => props.library?.kind === 'dynamic')
+const dyn = computed(() => props.library?.dynamic ?? null)
+const dynStateText = computed(() => {
+  const d = dyn.value
+  if (!d) return '尚未刷新'
+  const at = d.last_refresh_at ? d.last_refresh_at.replace('T', ' ').slice(0, 16) : null
+  if (d.last_refresh_status === 'failed') {
+    return at ? `上次刷新 ${at} · 失败，已保留上次成员` : '刷新失败，已保留上次成员'
+  }
+  if (d.last_refresh_status === 'running') return '正在刷新…'
+  return at ? `上次刷新 ${at}` : '尚未刷新'
+})
 
 /** 封面处顺序小控件：本地值跟随父级 sortOrder，改动确认后才上报保存 */
 const orderInput = ref(props.sortOrder ?? 0)
@@ -56,6 +72,7 @@ function onOrderChange() {
       <div class="lib-cover-shade" />
       <div class="lib-cover-badges">
         <span v-if="library.is_virtual" class="mini-badge pin">虚拟库</span>
+        <span v-if="library.kind === 'dynamic'" class="mini-badge pin">动态库</span>
         <span class="mini-badge" :class="library.is_enabled ? 'ok' : 'off'">
           {{ library.is_enabled ? '启用' : '停用' }}
         </span>
@@ -96,34 +113,52 @@ function onOrderChange() {
           <span class="scan-dot" :class="liveState === 'queued' ? 'is-queued' : 'is-running'" />
           {{ liveHint }}
         </span>
-        <span v-else class="lib-time">{{ lastScanText }}</span>
+        <span v-else class="lib-time">{{ isDynamic ? dynStateText : lastScanText }}</span>
       </div>
+      <div
+        v-if="isDynamic && dyn?.last_refresh_status === 'failed' && dyn?.last_refresh_error"
+        class="scan-error"
+        :title="dyn.last_refresh_error"
+      >刷新失败：{{ dyn.last_refresh_error }}</div>
       <div v-if="scanError" class="scan-error" :title="scanError">{{ scanError }}</div>
       <div v-else-if="reachMessage" class="scan-error" :title="[reachMessage, reachFix].filter(Boolean).join(' ｜ ')">播放风险：{{ reachMessage }}</div>
     </div>
 
     <div class="lib-foot">
-      <el-button size="small" type="primary" plain title="增量扫描：只处理新增/改过的文件，没变化的跳过。日常用这个。" @click="emit('scan')">
-        <ScanSearch :size="13" />扫描
-      </el-button>
-      <el-button size="small" plain title="全量扫描：强制重处理该库每个文件，无视增量记录。出问题、修 bug 后才用，慢。" @click="emit('scan-full')">
-        <RefreshCcw :size="13" />全量扫描
-      </el-button>
-      <el-button size="small" plain title="刷新元数据：完整扫描该库并重新刮削（会发现新文件入库，也会清理已缺失的文件）" @click="emit('rescrape')">
-        <RefreshCw :size="13" />刷新元数据
-      </el-button>
-      <el-button size="small" plain title="手动识别：打开该库的未识别工作台，逐条绑定 TMDB / IMDb ID" @click="emit('identify')">
-        <Search :size="13" />识别
-      </el-button>
-      <el-button size="small" plain @click="emit('settings')">
-        <Settings2 :size="13" />设置
-      </el-button>
-      <el-button size="small" plain title="扫描记录" @click="emit('scans')">
-        <History :size="13" />
-      </el-button>
-      <el-button size="small" type="danger" plain title="删除媒体库" @click="emit('remove')">
-        <Delete :size="13" />
-      </el-button>
+      <template v-if="isDynamic">
+        <el-button size="small" type="primary" plain title="按规则重新计算成员：成功整表换代，失败保留上次成员" @click="emit('dyn-refresh')">
+          <RefreshCw :size="13" />刷新
+        </el-button>
+        <el-button size="small" plain title="编辑动态库规则（榜单 / 条件 / 排序 / 刷新计划）" @click="emit('dyn-edit')">
+          <Settings2 :size="13" />编辑规则
+        </el-button>
+        <el-button size="small" type="danger" plain title="删除媒体库（只删成员快照，原条目不受影响）" @click="emit('remove')">
+          <Delete :size="13" />
+        </el-button>
+      </template>
+      <template v-else>
+        <el-button size="small" type="primary" plain title="增量扫描：只处理新增/改过的文件，没变化的跳过。日常用这个。" @click="emit('scan')">
+          <ScanSearch :size="13" />扫描
+        </el-button>
+        <el-button size="small" plain title="全量扫描：强制重处理该库每个文件，无视增量记录。出问题、修 bug 后才用，慢。" @click="emit('scan-full')">
+          <RefreshCcw :size="13" />全量扫描
+        </el-button>
+        <el-button size="small" plain title="刷新元数据：完整扫描该库并重新刮削（会发现新文件入库，也会清理已缺失的文件）" @click="emit('rescrape')">
+          <RefreshCw :size="13" />刷新元数据
+        </el-button>
+        <el-button size="small" plain title="手动识别：打开该库的未识别工作台，逐条绑定 TMDB / IMDb ID" @click="emit('identify')">
+          <Search :size="13" />识别
+        </el-button>
+        <el-button size="small" plain @click="emit('settings')">
+          <Settings2 :size="13" />设置
+        </el-button>
+        <el-button size="small" plain title="扫描记录" @click="emit('scans')">
+          <History :size="13" />
+        </el-button>
+        <el-button size="small" type="danger" plain title="删除媒体库" @click="emit('remove')">
+          <Delete :size="13" />
+        </el-button>
+      </template>
     </div>
   </article>
 </template>
