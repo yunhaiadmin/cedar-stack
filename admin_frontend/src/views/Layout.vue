@@ -33,8 +33,7 @@ import {
   Database, Megaphone, Receipt, TicketPercent, UserPlus, KeySquare,
   UserCog, Activity, HandCoins,
   Sun, Moon, MonitorSmartphone, ListChecks, Flag, Gauge, Heart, Clapperboard, Flame, Captions,
-  PanelLeftClose, PanelLeftOpen, MonitorPlay, Copy,
-} from 'lucide-vue-next'
+  PanelLeftClose, PanelLeftOpen, MonitorPlay, Copy, Puzzle } from 'lucide-vue-next'
 import {
   changePassword,
   disableMagicLink,
@@ -178,6 +177,7 @@ const navGroups: NavGroup[] = [
       { path: '/access-guard', label: '访问拦截', icon: Ban, superOnly: true },
       // 播放器登录黑名单：命中的播放器在客户端登录环节被拒。后端未收超管名单，运营可改，故不标 superOnly
       { path: '/player-blacklist', label: '播放器黑名单', icon: MonitorOff },
+      { path: '/plugins', label: '插件管理', icon: Puzzle },
     ],
   },
   {
