@@ -51,12 +51,14 @@ withDefaults(
 
 .au-page-header__text { min-width: 0; flex: 1 1 320px; }
 
+/* 眉题（改版批 0）：用户端同配方——11px、字距 5px（--ax-ls-eyebrow），
+   不染主色（管理端眉题是分组名，不是卖点），走三级字。 */
 .au-page-header__eyebrow {
   margin: 0 0 6px;
   font-size: var(--ax-fs-micro);
   font-weight: 500;
-  letter-spacing: 0.1em;
-  color: var(--au-primary);
+  letter-spacing: var(--ax-ls-eyebrow);
+  color: var(--au-text-3);
 }
 
 .au-page-header__title {

@@ -8,6 +8,7 @@ import type {
   AdminRole,
   AdminRow,
   Announcement,
+  CodeBatch,
   CodeStats,
   DeviceRow,
   DeviceStats,
@@ -367,11 +368,19 @@ export const generateCodes = (data: {
   /** 余额型（reward_type=balance）：入账面额（美元，字符串保精度） */
   balance_value?: string
   discount_pct?: number
+  /** 批次命名（2026-11-29 参数补全）：整批共用 batch_id，留空 = 不命名 */
+  batch_name?: string
+  /** 生效起始时间（ISO 8601，NULL/不填 = 立即生效；须早于过期时间） */
+  starts_at?: string | null
+  /** 每人限领（0/不填 = 不限；站内一人一批一码是硬规则，实际每人每批最多 1 张） */
+  per_user_limit?: number
 }) => post<{
   success: boolean
   message: string
   realm_id: number
   realm_name: string
+  batch_id?: string
+  batch_name?: string | null
   codes: { id: number; code: string; days_text: string; expires_at: string }[]
 }>(
   '/registration-codes/generate', data)
@@ -386,6 +395,8 @@ export const fetchCodeList = (params: {
   source?: string
   created_by?: number
   agent_id?: number
+  /** 按批筛选（2026-11-29 参数补全）：batch_id 精确匹配 */
+  batch_id?: string
   realm_id?: number
   limit?: number
   offset?: number
@@ -396,6 +407,26 @@ export const fetchCodeList = (params: {
   realms: { id: number; name: string }[]
   codes: RegistrationCode[]
 }>('/registration-codes/list', params)
+
+/** 会员卡码批次列表（按 batch_id 聚合；只含真批次，存量无批码不进此列表） */
+export const fetchCodeBatches = (params: {
+  realm_id?: number
+  limit?: number
+  offset?: number
+} = {}) => get<{
+  total: number
+  realm_id: number | null
+  batches: CodeBatch[]
+}>('/registration-codes/batches', params)
+
+/** 按批批量停用：整批 is_active=False（只翻启停、不删行，核销痕迹保留） */
+export const disableCodeBatch = (batchId: string) =>
+  post<{ success: boolean; batch_id: string; total: number; disabled: number; message: string }>(
+    `/registration-codes/batches/${encodeURIComponent(batchId)}/disable`, {})
+
+/** 按批导出：纯文本、一行一码（按生成顺序），供把整批发给渠道 */
+export const exportCodeBatch = (batchId: string) =>
+  getBlob(`/registration-codes/batches/${encodeURIComponent(batchId)}/export`)
 
 /** 单张码的核销流水：谁在何时用它注册/兑换 */
 export interface CodeRedemptionRow {
@@ -636,6 +667,9 @@ export interface InvitationCodeRow {
   expires_at: string | null
   expires_days_left: number | null
   created_at: string | null
+  /** 批次（2026-11-29 字段对齐）：一次生成整批共用 */
+  batch_id?: string | null
+  batch_name?: string | null
 }
 
 export interface InvitationCodesResponse {
@@ -650,6 +684,8 @@ export const fetchInvitationCodes = (params: {
   keyword?: string
   owner_user_id?: number
   state?: string
+  /** 按批筛选（2026-11-29 字段对齐）：batch_id 精确匹配 */
+  batch_id?: string
   limit?: number
   offset?: number
 } = {}) => get<InvitationCodesResponse>('/invitation-codes', params)
@@ -660,8 +696,10 @@ export const generateInvitationCodes = (data: {
   max_uses: number
   expires_days: number
   whitelist?: string
+  /** 批次命名（2026-11-29 字段对齐）：整批共用 batch_id，留空 = 不命名 */
+  batch_name?: string
 }) =>
-  post<{ success: boolean; message: string; codes: InvitationCodeRow[] }>(
+  post<{ success: boolean; message: string; batch_id?: string; batch_name?: string | null; codes: InvitationCodeRow[] }>(
     '/invitation-codes', data,
   )
 

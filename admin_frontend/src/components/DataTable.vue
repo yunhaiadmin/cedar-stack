@@ -299,7 +299,11 @@ function onPageChange(page: number) {
       </template>
 
       <template #empty>
-        <div v-if="loading" class="dt-table-loading" />
+        <!-- 加载态（改版批 0 · 禁骨架）：转圈 + 文案，不再画骨架条 -->
+        <div v-if="loading" class="dt-loading" role="status">
+          <span class="dt-spinner" aria-hidden="true" />
+          <span>正在加载…</span>
+        </div>
         <EmptyState v-else-if="error" compact :icon="AlertTriangle" title="加载失败" :description="error">
           <template #actions><el-button size="small" @click="emit('retry')" :icon="RotateCw">重试</el-button></template>
         </EmptyState>
@@ -332,12 +336,9 @@ function onPageChange(page: number) {
         <el-button size="small" text :icon="RotateCw" @click="emit('retry')">重试</el-button>
       </div>
 
-      <div v-if="loading && !rows.length" class="dt-loading" aria-busy="true" aria-label="加载中">
-        <div v-for="n in 3" :key="n" class="dt-card dt-card--skeleton">
-          <span class="au-skeleton dt-sk-title" />
-          <span class="au-skeleton dt-sk-line" />
-          <span class="au-skeleton dt-sk-line is-short" />
-        </div>
+      <div v-if="loading && !rows.length" class="dt-loading" role="status" aria-label="加载中">
+        <span class="dt-spinner" aria-hidden="true" />
+        <span>正在加载…</span>
       </div>
 
       <div v-else-if="error && !rows.length" class="dt-empty">
@@ -455,9 +456,29 @@ function onPageChange(page: number) {
   gap: 10px;
 }
 
-.dt-table-loading { height: 120px; }
-
-.dt-loading { display: flex; flex-direction: column; gap: 10px; }
+/* 加载态（改版批 0 · 禁骨架）：转圈 + 文案，不再画骨架条。
+   转圈用 ax-spin 共享关键帧（ax-tokens.css），不新增动画。 */
+.dt-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 0;
+  color: var(--au-text-3);
+  font-size: var(--ax-fs-aux-sm);
+}
+.dt-spinner {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--au-border);
+  border-top-color: var(--au-primary);
+  animation: ax-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dt-spinner { animation: none; }
+}
 
 .dt-card {
   min-width: 0;
@@ -511,11 +532,6 @@ html[data-theme='light'] .dt-card {
 .dt-stale :deep(.el-button) { flex-shrink: 0; }
 :deep(.el-table__append-wrapper) .dt-stale { margin: 8px 12px; }
 .dt-card.is-clickable:active { filter: brightness(1.12); }
-
-.dt-card--skeleton { display: flex; flex-direction: column; gap: 10px; }
-.dt-sk-title { display: block; height: 16px; width: 55%; border-radius: var(--au-r-sm); }
-.dt-sk-line { display: block; height: 12px; width: 100%; border-radius: var(--au-r-sm); }
-.dt-sk-line.is-short { width: 70%; }
 
 .dt-title {
   font-size: var(--ax-fs-caption);

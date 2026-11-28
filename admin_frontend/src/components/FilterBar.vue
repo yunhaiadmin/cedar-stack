@@ -379,8 +379,9 @@ onBeforeUnmount(cancelSearchTimer)
 }
 
 /* 查询按钮：type="primary"，主按钮口径由 element-plus-theme.css 的
-   .el-button--primary ax 配方统一给（细彩虹环＋玻璃），这里不再写死主色变量，
-   只留尺寸/圆角（FilterBar 模具：控件 40px 高、12px 圆角，见 ax-admin.css）。 */
+   .el-button--primary 配方统一给（链接蓝实底；彩虹环只给每页唯一关键 CTA
+   .ax-key-cta），这里不再写死主色变量，只留尺寸/圆角（FilterBar 模具：
+   控件 40px 高、胶囊圆角，见 ax-admin.css）。 */
 .fb-query {
   flex: 0 0 auto;
   margin: 0;

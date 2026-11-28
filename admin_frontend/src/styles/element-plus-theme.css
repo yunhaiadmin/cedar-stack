@@ -2,10 +2,11 @@
  * Element Plus 主题覆盖 v6（ax 口径 · 玻璃＋彩虹）
  *
  * 目标：管理端的每一个 EP 控件看起来都像用户端的 .au-btn / .au-input / .au-card ——
- * 玻璃栈（半透底＋blur/saturate＋玻璃边＋内高光＋柔影）、链接蓝主色、10px 控件圆角 /
- * 14px 卡片圆角、主色 3px 焦点光环、弹窗 / 抽屉标题走无衬线。**只消费 --au-* /
- * --ax-* 令牌**（见 aurora.css），深 / 浅两套主题由令牌自己切，玻璃深/浅两档
- * 在 `html[data-theme='light']` 分叉（--ax-glass-d / --ax-glass-l 是两个令牌）。
+ * 玻璃栈（半透底＋blur/saturate＋玻璃边＋内高光＋柔影）、链接蓝主色、按钮全胶囊
+ * （sm 38 / 默认 42 / lg 48px）、卡片圆角 24px、主色 3px 焦点光环、弹窗标题
+ * 24px 走无衬线。**只消费 --au-* / --ax-* 令牌**（见 aurora.css），深 / 浅两套
+ * 主题由令牌自己切，玻璃深/浅两档在 `html[data-theme='light']` 分叉
+ * （--ax-glass-d / --ax-glass-l 是两个令牌）。
  *
  * 保留下来的三条「踩过的坑」（v5 起就有，改之前先读）：
  *
@@ -162,11 +163,13 @@ html[data-theme='light'] {
   --el-button-disabled-border-color: var(--au-border);
   --el-button-disabled-text-color: var(--au-text-4);
 
-  height: var(--el-component-size);
+  /* 批 0（2026-11-29）：按钮全胶囊 + 三档高（AxButton 口径：sm 38 / 默认 42 / lg 48px）。
+     --el-component-size 仍留给输入框等控件，只改按钮自身的三档高度。 */
+  height: 42px;
   padding: 0 16px;
-  border-radius: var(--au-r-md);
+  border-radius: var(--ax-radius-pill);
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: var(--ax-fs-aux);
   letter-spacing: 0.02em;
   transition: background var(--au-fast) var(--au-ease), border-color var(--au-fast) var(--au-ease),
     color var(--au-fast) var(--au-ease), filter var(--au-fast) var(--au-ease),
@@ -176,14 +179,35 @@ html[data-theme='light'] {
 .el-button + .el-button { margin-left: 8px; }
 .el-button:not(.is-disabled):active { transform: scale(var(--ax-press-scale)); }
 
-/* 主按钮 —— ax 口径（与用户端 .au-btn-primary / .btn-primary 同一套外观，
-   2026-11-21 后台全套重设计批 1）：彩虹渐变边框（::before mask 环切 1.5px 细环）
-   + 玻璃栈（backdrop blur+saturate + 内高光 + 柔影）。
-   默认（深色面）：深色毛玻璃底 + 白字；浅色面（html[data-theme='light']）：淡彩粉彩底 + 黑字。
-   只作用于实心主按钮；plain / text / link 变体走下面的浅底口径，不套彩虹环。 */
+/* 主按钮（实心）—— 批 0（2026-11-29）：链接蓝实底 + 白字（--au-primary，
+   与用户端 .au-btn-primary 的「链接蓝实底」新口径一致）。彩虹环 + 玻璃栈
+   不再给所有主按钮，只给每页唯一关键 CTA（.ax-key-cta，见下）；plain /
+   text / link 变体走下面的浅底口径。悬停/按压只换底色（--au-primary-strong /
+   --au-primary-deep），不再提亮整颗按钮。禁用态走通用禁用变量（.el-button
+   里的 --el-button-disabled-*），这里不再单列。 */
 .el-button.el-button--primary:not(.is-plain):not(.is-text):not(.is-link) {
+  --el-button-text-color: #ffffff;
+  --el-button-bg-color: var(--au-primary);
+  --el-button-border-color: var(--au-primary);
+  --el-button-hover-text-color: #ffffff;
+  --el-button-hover-bg-color: var(--au-primary-strong);
+  --el-button-hover-border-color: var(--au-primary-strong);
+  --el-button-active-text-color: #ffffff;
+  --el-button-active-bg-color: var(--au-primary-deep);
+  --el-button-active-border-color: var(--au-primary-deep);
+  box-shadow: none;
+}
+
+/* 每页唯一关键 CTA（批 0）：48px 高、padding 0 26px、正文 15px/600（用户端
+   AxButton md 同配方）+ 彩虹细环 + 玻璃栈。用法：el-button 加
+   class="ax-key-cta" size="large"，只加在每页唯一的关键操作上，其余主按钮
+   一律不用彩虹（见上条）。禁用态：彩虹退场 + 中性表面 + 四级字。 */
+.el-button.ax-key-cta:not(.is-plain):not(.is-text):not(.is-link) {
   position: relative;
+  height: 48px;
+  padding: 0 26px;
   border: 1.5px solid transparent;
+  font-size: 15px;
   --el-button-text-color: #ffffff;
   --el-button-bg-color: var(--ax-glass-btn-d);
   --el-button-border-color: transparent;
@@ -197,7 +221,7 @@ html[data-theme='light'] {
   backdrop-filter: var(--ax-glass-filter);
   -webkit-backdrop-filter: var(--ax-glass-filter);
 }
-.el-button.el-button--primary:not(.is-plain):not(.is-text):not(.is-link)::before {
+.el-button.ax-key-cta:not(.is-plain):not(.is-text):not(.is-link)::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -210,7 +234,7 @@ html[data-theme='light'] {
   mask-composite: exclude;
   pointer-events: none;
 }
-html[data-theme='light'] .el-button.el-button--primary:not(.is-plain):not(.is-text):not(.is-link) {
+html[data-theme='light'] .el-button.ax-key-cta:not(.is-plain):not(.is-text):not(.is-link) {
   --el-button-text-color: #111111;
   --el-button-bg-color: var(--ax-rainbow-soft);
   --el-button-hover-text-color: #111111;
@@ -221,26 +245,22 @@ html[data-theme='light'] .el-button.el-button--primary:not(.is-plain):not(.is-te
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
     var(--ax-shadow-card-l);
 }
-
-/* 主按钮禁用态：彩虹退场（环隐藏）+ 中性表面 + 四级字，同 .au-btn-primary:disabled。
-   通用禁用规则（后文）已把底色写回中性面，这里只补阴影/滤镜/环三项。 */
-.el-button.el-button--primary:disabled:not(.is-plain):not(.is-text):not(.is-link),
-.el-button.el-button--primary.is-disabled:not(.is-plain):not(.is-text):not(.is-link) {
+.el-button.ax-key-cta:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):hover {
+  filter: brightness(1.08);
+}
+.el-button.ax-key-cta:disabled:not(.is-plain):not(.is-text):not(.is-link),
+.el-button.ax-key-cta.is-disabled:not(.is-plain):not(.is-text):not(.is-link) {
   box-shadow: inset 0 0 0 1px var(--au-border);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-.el-button.el-button--primary:disabled:not(.is-plain):not(.is-text):not(.is-link)::before,
-.el-button.el-button--primary.is-disabled:not(.is-plain):not(.is-text):not(.is-link)::before {
+.el-button.ax-key-cta:disabled:not(.is-plain):not(.is-text):not(.is-link)::before,
+.el-button.ax-key-cta.is-disabled:not(.is-plain):not(.is-text):not(.is-link)::before {
   display: none;
 }
 
-.el-button.el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):hover {
-  filter: brightness(1.08);
-}
-
-/* ui/beautify-20261018：按钮悬停上浮 1px（文本/链接型与主按钮除外——主按钮走用户端
-   ax 口径：悬停只提亮不位移；P2-2 加 :not(:active)，避免悬停覆盖按压的 scale） */
+/* ui/beautify-20261018：按钮悬停上浮 1px（文本/链接型与主按钮除外——主按钮悬停
+   只换底色不位移，关键 CTA 悬停只提亮；P2-2 加 :not(:active)，避免悬停覆盖按压的 scale） */
 .el-button:hover:not(:active):not(.is-text):not(.is-link):not(.el-button--primary):not(.is-disabled):not(:disabled) {
   transform: translateY(-1px);
 }
@@ -366,29 +386,31 @@ html[data-theme='light'] .el-button.el-button--primary:not(.is-plain):not(.is-te
 .el-button.el-button.is-link:disabled,
 .el-button.el-button.is-link.is-disabled { border-color: transparent; }
 
-/* 尺寸 */
+/* 尺寸（批 0 · AxButton 三档高：sm 38 / 默认 42 / lg 48px，全胶囊）。
+   只改按钮自身的三档高，不动 --el-component-size（输入框等控件共用）。 */
 .el-button--small {
-  height: var(--el-component-size-small);
+  height: 38px;
   padding: 0 12px;
   font-size: 12.5px;
-  border-radius: var(--au-r-sm);
+  border-radius: var(--ax-radius-pill);
 }
 
 .el-button--large {
-  height: var(--el-component-size-large);
+  height: 48px;
   padding: 0 20px;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .el-button.is-round { border-radius: var(--au-r-full); }
 
 .el-button.is-circle {
-  width: var(--el-component-size);
+  width: 42px;
   padding: 0;
   border-radius: 50%;
 }
 
-.el-button.is-circle.el-button--small { width: var(--el-component-size-small); }
+.el-button.is-circle.el-button--small { width: 38px; }
+.el-button.is-circle.el-button--large { width: 48px; }
 
 .el-button-group > .el-button:first-child { border-radius: var(--au-r-md) 0 0 var(--au-r-md); }
 .el-button-group > .el-button:last-child { border-radius: 0 var(--au-r-md) var(--au-r-md) 0; }
@@ -832,18 +854,21 @@ html .el-table__footer-wrapper tr td.el-table__fixed-right-patch {
 .el-dialog {
   --el-dialog-bg-color: var(--au-surface);
   --el-dialog-border-radius: var(--ax-radius-modal);
-  --el-dialog-padding-primary: 20px;
-  --el-dialog-title-font-size: 17px;
+  /* 批 0（2026-11-29）：弹窗实色面（--au-surface，见下）+ 24px 圆角 + 32px
+     内边距 + 标题 24px + 30px 圆形关闭钮（AxModal 同配方）；阴影走
+     --ax-shadow-modal（用户端弹窗同值）。 */
+  --el-dialog-padding-primary: 32px;
+  --el-dialog-title-font-size: var(--ax-fs-h3);
   background: var(--au-surface);
   border: 1px solid var(--au-border-strong);
   border-radius: var(--ax-radius-modal);
-  box-shadow: var(--au-shadow-2);
+  box-shadow: var(--ax-shadow-modal);
   padding: 0;
   overflow: hidden;
 }
 
 .el-dialog__header {
-  padding: 18px 56px 14px 22px;
+  padding: 24px 64px 16px 32px;
   margin: 0;
   border-bottom: 1px solid var(--au-border);
 }
@@ -856,17 +881,17 @@ html .el-table__footer-wrapper tr td.el-table__fixed-right-patch {
   font-family: var(--au-font-serif);
   color: var(--au-text);
   font-weight: 700;
-  font-size: 17px;
+  font-size: var(--ax-fs-h3);
   letter-spacing: 0.01em;
 }
 
-.el-dialog__headerbtn { top: 12px; right: 12px; width: 34px; height: 34px; border-radius: var(--au-r-full); }
+.el-dialog__headerbtn { top: 16px; right: 16px; width: 30px; height: 30px; border-radius: var(--au-r-full); }
 .el-dialog__headerbtn:hover { background: var(--au-surface-2); }
 .el-dialog__headerbtn .el-dialog__close { color: var(--au-text-3); font-size: 17px; }
 .el-dialog__headerbtn:hover .el-dialog__close { color: var(--au-text); }
-.el-dialog__body { padding: 20px 22px; color: var(--au-text-2); font-size: 14px; }
+.el-dialog__body { padding: 24px 32px; color: var(--au-text-2); font-size: 14px; }
 .el-dialog__footer {
-  padding: 14px 22px 18px;
+  padding: 16px 32px 24px;
   border-top: 1px solid var(--au-border);
 }
 
@@ -884,13 +909,13 @@ html .el-table__footer-wrapper tr td.el-table__fixed-right-patch {
 
 .el-drawer__header {
   margin: 0;
-  padding: 18px 22px 14px;
+  padding: 24px 32px 16px;
   border-bottom: 1px solid var(--au-border);
   color: var(--au-text);
 }
 
-.el-drawer__body { padding: 20px 22px; overflow-y: auto; color: var(--au-text-2); }
-.el-drawer__footer { padding: 14px 22px 18px; border-top: 1px solid var(--au-border); }
+.el-drawer__body { padding: 24px 32px; overflow-y: auto; color: var(--au-text-2); }
+.el-drawer__footer { padding: 16px 32px 24px; border-top: 1px solid var(--au-border); }
 .el-drawer__close-btn { color: var(--au-text-3); }
 .el-drawer__close-btn:hover { color: var(--au-text); }
 
@@ -902,8 +927,8 @@ html .el-table__footer-wrapper tr td.el-table__fixed-right-patch {
   background: var(--au-surface);
   border: 1px solid var(--au-border-strong);
   border-radius: var(--ax-radius-modal);
-  box-shadow: var(--au-shadow-2);
-  padding: 20px 22px;
+  box-shadow: var(--ax-shadow-modal);
+  padding: 24px 32px;
 }
 
 .el-message-box__content { color: var(--au-text-2); font-size: 14px; }
