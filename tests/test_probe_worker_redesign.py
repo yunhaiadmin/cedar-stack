@@ -495,13 +495,21 @@ class TestDrain:
 # ------------------------------------------------------------ 启动：单体 + worker 同一入口，死了能重启
 class TestStartup:
     def test_monolith_lifespan_starts_probe_worker(self):
-        """M11：main.py 的单体分支必须启动探测 worker（以前只有 worker.py 起它）"""
+        """M11：main.py 的单体分支必须启动探测 worker（以前只有 worker.py 起它）
+
+        插件一期收编后口径：启动清单合一到 background_tasks 注册表，
+        单体与 worker 共用同一份——钉住注册表里有 probe_worker.start()，
+        main.py 在非 api 角色门内委托注册表，worker.py 同样委托注册表。"""
         src = (_ROOT / "backend" / "main.py").read_text(encoding="utf-8")
         seg = src[src.index("async def lifespan"):src.index("yield")]
-        assert "probe_worker.start()" in seg
-        assert "if not _is_api_role:" in seg[:seg.index("probe_worker.start()")]
+        assert 'start_background_tasks("monolith"' in seg
+        assert "if not _is_api_role:" in seg[:seg.index(
+            'start_background_tasks("monolith"')]
+        reg = (_ROOT / "backend" / "background_tasks.py").read_text(
+            encoding="utf-8")
+        assert "probe_worker.start()" in reg
         wsrc = (_ROOT / "backend" / "worker.py").read_text(encoding="utf-8")
-        assert "probe_worker.start()" in wsrc
+        assert "start_background_tasks(" in wsrc and '"worker"' in wsrc
 
     def test_start_registers_and_supervisor_restarts(self, monkeypatch):
         monkeypatch.setattr(probe_worker, "is_paused", lambda *a, **k: True)

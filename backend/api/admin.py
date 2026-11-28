@@ -1658,10 +1658,14 @@ def _mark_media_seek_sync(db: Session, admin_id: int, request_id: int, force: bo
     # 到货双发）。附议人用上面已过「通知附议者」门控的名单。入队随本次
     # commit 一起落库；失败只记日志，不挡标记入库。
     try:
-        from backend.tg_bot import proactive as _proactive
+        # 插件体系一期：改走插件事件（seek.fulfilled →
+        # aetrix.proactive-notify），附议名单随 payload 透传。
+        from backend.plugins import events as _plugin_events
 
-        _proactive.note_store_request_completed(
-            db, media_request, voter_ids=voter_list)
+        _plugin_events.publish(
+            "seek.fulfilled",
+            {"request_id": request_id, "voter_ids": voter_list},
+            session=db)
     except Exception:
         import logging
 

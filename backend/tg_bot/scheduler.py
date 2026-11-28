@@ -1,4 +1,11 @@
-"""TG Bot 轮询器调度器：daemon 线程入口。"""
+"""TG Bot 轮询器调度器：daemon 线程入口。
+
+插件体系一期迁移说明：观影榜海报日推（rankpush/playrank）、更新
+入库播报（updatedigest）、主动私聊提醒冲刷（proactive）已迁为内置
+插件（aetrix.tg-rankpush / aetrix.tg-updatedigest /
+aetrix.proactive-notify），由插件宿主调度器统一托管，不再从这里
+顺带起线程。本模块只保留 TG 本体长轮询（核心宿主，不插件化）。
+"""
 from __future__ import annotations
 
 import logging
@@ -50,122 +57,4 @@ def start_tg_bot_poller() -> bool:
     )
     t.start()
     logger.info("tg_bot_poller started")
-    # 顺带启动观影榜海报日推调度（失败只记日志，不拖垮 poller）
-    try:
-        start_rankpush_scheduler()
-    except Exception:
-        logger.exception("rankpush 调度启动失败（可忽略）")
-    # 顺带启动「更新入库」攒批播报调度（同上，失败不拖垮 poller）
-    try:
-        start_update_digest_scheduler()
-    except Exception:
-        logger.exception("updatedigest 调度启动失败（可忽略）")
-    try:
-        from backend.tg_bot.proactive import wake_flusher
-
-        wake_flusher()
-    except Exception:
-        logger.exception("主动私聊提醒调度启动失败（可忽略）")
-    return True
-
-
-# ---------------- 观影榜海报日推调度（定时任务区） ----------------
-# 日榜每日 20:30 / 周榜周日 21:00（Asia/Shanghai），时间与防重复推逻辑在
-# tg_bot.rankpush.run_scheduled_tick；这里只负责起线程按分钟巡检。
-
-_rankpush_started = False
-
-
-def start_rankpush_scheduler() -> bool:
-    """启动海报日推调度线程（进程内只起一次）。"""
-    global _rankpush_started
-    if _rankpush_started:
-        return False
-    _rankpush_started = True
-    interval = 60
-
-    def _tick() -> None:
-        from backend.database import SessionLocal
-        from backend.tg_bot import rankpush
-
-        db = SessionLocal()
-        try:
-            actions = rankpush.run_scheduled_tick(db)
-            if actions:
-                logger.info("rankpush 调度动作：%s", actions)
-            # 每日播放排行榜（文字三榜）搭同一条分钟巡检（不新起
-            # 线程）；自带 try 隔离，失败不拖累同拍其他榜。
-            try:
-                from backend.tg_bot import playrank
-
-                play_actions = playrank.run_scheduled_tick(db)
-                if play_actions:
-                    logger.info("playrank 调度动作：%s", play_actions)
-            except Exception:
-                logger.exception("playrank 调度 tick 失败")
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
-        except Exception:
-            logger.exception("rankpush 调度 tick 失败")
-            try:
-                db.rollback()
-            except Exception:
-                pass
-        finally:
-            db.close()
-
-    def _loop() -> None:
-        waiter = threading.Event()
-        while True:
-            waiter.wait(interval)
-            _tick()
-
-    threading.Thread(target=_loop, daemon=True, name="tg-rankpush").start()
-    logger.info("TG 观影榜海报日推调度已启动（日榜 20:30 / 周榜周日 21:00）")
-    return True
-
-
-# ---------------- 更新入库播报调度（定时任务区） ----------------
-# 每分钟巡检一拍，攒批间隔（默认 30 分钟）与防重复逻辑在
-# tg_bot.updatedigest.run_scheduled_tick；这里只负责起线程。
-
-_update_digest_started = False
-
-
-def start_update_digest_scheduler() -> bool:
-    """启动更新入库播报调度线程（进程内只起一次）。"""
-    global _update_digest_started
-    if _update_digest_started:
-        return False
-    _update_digest_started = True
-    interval = 60
-
-    def _tick() -> None:
-        from backend.database import SessionLocal
-        from backend.tg_bot import updatedigest
-
-        db = SessionLocal()
-        try:
-            actions = updatedigest.run_scheduled_tick(db)
-            if actions:
-                logger.info("updatedigest 调度动作：%s", actions)
-        except Exception:
-            logger.exception("updatedigest 调度 tick 失败")
-            try:
-                db.rollback()
-            except Exception:
-                pass
-        finally:
-            db.close()
-
-    def _loop() -> None:
-        waiter = threading.Event()
-        while True:
-            waiter.wait(interval)
-            _tick()
-
-    threading.Thread(target=_loop, daemon=True, name="tg-updatedigest").start()
-    logger.info("TG 更新入库播报调度已启动（攒批间隔见 bot_update_digest_interval_minutes）")
     return True

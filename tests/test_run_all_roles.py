@@ -117,18 +117,32 @@ def test_main_treats_only_api_role_as_api_process():
 
 # ---------- 3. 安全前提：worker 必须接过角色门后的每一个后台任务 ----------
 
+_SRC_REGISTRY = _ROOT / "backend" / "background_tasks.py"
+
+
 @pytest.mark.parametrize("module", _ROLE_GATED_TASKS)
 def test_worker_starts_every_role_gated_task(module):
     """main.py 角色门后面的每个后台任务，worker.py 都必须也启动它
 
     少一个就是静默丢功能（例如把 enrich 改成 api 专属、worker 却没起 probe），
     而这一改动正是靠「worker 全接过」才安全的。
+
+    插件一期收编后口径：启动清单合一到 ``background_tasks`` 注册表，
+    main.py 单体分支与 worker.py 共用同一份清单——覆盖由结构保证。
+    这里钉住：每个角色门任务都登记在注册表里（导入＋调用启动函数），
+    且两个入口都委托注册表，防任何一侧绕过注册表单独增删。
     """
+    reg_src = _SRC_REGISTRY.read_text(encoding="utf-8")
     main_src = _SRC_MAIN.read_text(encoding="utf-8")
     worker_src = _SRC_WORKER.read_text(encoding="utf-8")
 
-    assert f"import {module}" in main_src, f"main.py 不再导入 {module}，请同步本测试"
-    assert f"import {module}" in worker_src, f"worker.py 没有接过 {module}"
-    assert re.search(rf"\b{module}\.\w+\(", worker_src), (
-        f"worker.py 导入了 {module} 但没有调用它的启动函数"
+    assert module in reg_src, f"注册表 background_tasks 没有接过 {module}，请同步本测试"
+    assert re.search(rf"\b{module}\.\w+\(", reg_src), (
+        f"注册表导入了 {module} 但没有调用它的启动函数"
+    )
+    assert 'start_background_tasks("monolith"' in main_src, (
+        "main.py 单体分支不再委托注册表"
+    )
+    assert "start_background_tasks(" in worker_src and '"worker"' in worker_src, (
+        "worker.py 不再委托注册表"
     )

@@ -309,7 +309,7 @@ def _refresh_request_snapshots(db, series, missing, now) -> None:
 
 def _close_requests(db, series, now) -> int:
     """全部补齐：未完结的补缺集求片置 completed 并走到货通知收口。"""
-    from backend.tg_bot import proactive
+    from backend.plugins import events as plugin_events
 
     closed = 0
     for row in _active_missing_requests(db, series):
@@ -317,7 +317,8 @@ def _close_requests(db, series, now) -> int:
         row.updated_at = now
         closed += 1
         try:
-            proactive.note_store_request_completed(db, row)
+            plugin_events.publish(
+                "seek.fulfilled", {"request_id": row.id}, session=db)
         except Exception:  # noqa: BLE001 — 通知入队失败不回滚补齐结论
             logger.warning(
                 "补缺集到货通知入队失败 request=%s", row.id, exc_info=True)

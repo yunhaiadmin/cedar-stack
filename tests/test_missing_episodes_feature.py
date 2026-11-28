@@ -292,6 +292,11 @@ def _setup_missing_series(db, tmdb):
 
 
 def test_full_fill_resolves_and_completes_request(db, factory, tmdb):
+    # 插件体系一期：到货通知已改走插件事件（aetrix.proactive-notify
+    # 订阅 seek.fulfilled），与生产 worker 同口径先装配插件宿主。
+    from backend.plugins.host import host as _plugin_host
+
+    _plugin_host.bootstrap(db, start_tasks=False)
     series = _setup_missing_series(db, tmdb)
     _audit(factory)
     assert _record(db, series.id).status == "open"

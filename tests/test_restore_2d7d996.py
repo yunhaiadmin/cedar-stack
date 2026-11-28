@@ -79,7 +79,10 @@ def test_cast_list_carries_person_id_and_apply_cast_persists(mem_db):
 
 
 def test_refresh_person_worker_started_by_worker():
-    assert "refresh_person_worker" in _read("backend/worker.py")
+    # 插件一期收编后口径：worker.py 委托 background_tasks 注册表统一启动，
+    # refresh_person_worker 的启动登记在注册表里（与 worker 同一份清单）。
+    assert "refresh_person_worker" in _read("backend/background_tasks.py")
+    assert "start_background_tasks(" in _read("backend/worker.py")
 
 
 # ---------- #12 拼音缓存 ----------

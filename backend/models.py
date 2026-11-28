@@ -2473,3 +2473,50 @@ class TeamOrder(Base):
     status = Column(String(20), nullable=False, default="paid")   # paid
     idempotency_key = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.now, nullable=False)
+
+
+# ==================== 插件体系（一期，2026-11-28） ====================
+
+class PluginRegistry(Base):
+    """插件注册表：启停状态的唯一事实来源（api/worker 两侧共读）。
+
+    status: enabled / disabled / error；source: builtin / upload / store；
+    signature_status: builtin / official / unsigned（一期安装只放行
+    official，unsigned 仅预留登记口径、不放行装载）。
+    """
+
+    __tablename__ = 'plugin_registry'
+
+    id = Column(String(128), primary_key=True)          # 插件 id（反向域名风格）
+    name = Column(String(128), nullable=False, default='')
+    version = Column(String(32), nullable=False, default='')
+    status = Column(String(16), nullable=False, default='disabled', index=True)
+    runtime = Column(String(16), nullable=False, default='inprocess')
+    signature_status = Column(String(16), nullable=False, default='unsigned')
+    source = Column(String(16), nullable=False, default='upload')
+    manifest_json = Column(Text, nullable=False, default='{}')
+    config_json = Column(Text, nullable=False, default='{}')
+    install_path = Column(String(512), nullable=True)
+    error_count = Column(Integer, nullable=False, default=0)
+    last_error = Column(Text, nullable=True)
+    installed_at = Column(DateTime, default=datetime.now, nullable=False)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now,
+                        nullable=False)
+
+
+class PluginKV(Base):
+    """插件自有存储区：按插件 id 隔离的 KV，卸载可整区清除，
+    与核心业务表物理隔离（插件不直连核心数据库的落点）。"""
+
+    __tablename__ = 'plugin_kv'
+
+    __table_args__ = (
+        UniqueConstraint('plugin_id', 'key', name='uq_plugin_kv_plugin_key'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    plugin_id = Column(String(128), nullable=False, index=True)
+    key = Column(String(128), nullable=False)
+    value = Column(Text, nullable=False, default='null')
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now,
+                        nullable=False)

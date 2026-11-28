@@ -243,9 +243,16 @@ def test_startup_sources_have_no_retired_drop_path():
     guard = "if not _is_api_role"
     assert api_src.index("init_db()") < api_src.index(guard)
     assert "run_config_self_heal" in api_src
-    assert api_src.index(guard) < api_src.index("run_startup_maintenance()")
+    # 插件一期收编后口径：startup maintenance 登记在 background_tasks
+    # 注册表里，两入口都在自愈之后、角色门之内委托注册表（顺序口径
+    # 不变：先 init_db、自愈，再跑启动维护）。
+    assert api_src.index(guard) < api_src.index("start_background_tasks")
     assert worker_src.index("init_db()") < worker_src.index("run_config_self_heal")
-    assert "run_startup_maintenance()" in worker_src
+    assert worker_src.index(
+        "run_config_self_heal") < worker_src.index("start_background_tasks")
+    from backend import background_tasks as _background_tasks
+
+    assert "run_startup_maintenance()" in inspect.getsource(_background_tasks)
     assert "run_config_self_heal" in ea_src
     assert "run_startup_maintenance" in ea_src
 

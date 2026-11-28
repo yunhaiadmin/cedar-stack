@@ -6360,10 +6360,13 @@ def _schedule_retry(db, job, exc):
 
 
 def _note_proactive_terminal(db, job):
-    """终态私聊入队。任何异常都吞掉，不许拖垮转存提交。"""
+    """终态私聊入队（插件体系一期：改发 transfer.terminal 事件，
+    aetrix.proactive-notify 订阅入队）。异常都吞掉，不拖垮转存提交。"""
     try:
-        from backend.tg_bot.proactive import note_transfer_terminal
-        note_transfer_terminal(db, job)
+        from backend.plugins import events as plugin_events
+
+        plugin_events.publish(
+            "transfer.terminal", {"job_id": job.id}, session=db)
     except Exception:
         logger.warning(
             "转存完成提醒入队失败 job=%s",

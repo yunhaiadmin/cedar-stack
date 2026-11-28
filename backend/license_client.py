@@ -220,27 +220,24 @@ def _fingerprint_sha(fp: str) -> str:
 # ------------------------------------------------------------- 令牌
 
 def canonical_bytes(payload) -> bytes:
-    """签名载荷的 canonical 序列化：与授权服务端 signing.py 同口径。"""
-    return json.dumps(
-        payload, sort_keys=True, separators=(",", ":"),
-        ensure_ascii=False).encode("utf-8")
+    """签名载荷的 canonical 序列化：与授权服务端 signing.py 同口径。
+
+    实现已抽到公共件 backend/signing_util（横切能力只许一套，插件包
+    签名共用同一实现），这里保留函数名转调，字节口径逐字不变。
+    """
+    from backend.signing_util import canonical_bytes as _canonical_bytes
+
+    return _canonical_bytes(payload)
 
 
 def verify_token_signature(payload, signature_b64,
                            pubkey_b64_value: Optional[str] = None) -> bool:
     """Ed25519 本地验签：签名对不上（篡改/换钥）一律 False，不抛。"""
-    try:
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-            Ed25519PublicKey,
-        )
-        pub = Ed25519PublicKey.from_public_bytes(
-            base64.b64decode(pubkey_b64_value or pubkey_b64()))
-        pub.verify(base64.b64decode(signature_b64 or ""),
-                   canonical_bytes(payload))
-        return True
-    except Exception:  # noqa: BLE001 — 验签失败就是失败，不区分原因
-        return False
+    from backend.signing_util import verify_signature
+
+    return verify_signature(
+        canonical_bytes(payload), signature_b64 or "",
+        pubkey_b64_value or pubkey_b64())
 
 
 def _load_token(db: Session):

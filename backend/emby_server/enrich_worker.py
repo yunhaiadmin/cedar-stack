@@ -2606,9 +2606,15 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                         # 对 TMDB 收录差的中文剧集特别有用（实测命中 B-PROJECT、落语朱音）。
                         if not result["douban_hit"]:
                             try:
-                                result["bangumi_hit"] = altmeta.search_bangumi(
-                                    item.name or "", item.production_year, kind,
-                                    _bgm_interval)
+                                # 插件体系一期：Bangumi 已迁为元数据插件
+                                # （aetrix.meta-bangumi），经宿主门面调用；
+                                # 插件禁用/熔断/未装载时门面返回 None 即跳过。
+                                from backend.plugins.host import (
+                                    host as _plugin_host)
+                                result["bangumi_hit"] = (
+                                    _plugin_host.metadata_search(
+                                        "bangumi", item.name or "",
+                                        item.production_year, kind))
                             except Exception as exc:  # noqa: BLE001
                                 logger.debug("Bangumi 兜底失败 %s: %s", item.name, exc)
                         if result.get("bangumi_hit"):
@@ -2616,10 +2622,13 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                             # 顺手拉一次 characters（1 请求/条），写库阶段
                             # 随兜底落库一起写 emby_people。失败静默。
                             try:
+                                from backend.plugins.host import (
+                                    host as _plugin_host)
                                 result["bangumi_cast"] = (
-                                    altmeta.fetch_bangumi_characters(
-                                        str(result["bangumi_hit"].get("id") or ""),
-                                        _bgm_interval))
+                                    _plugin_host.metadata_fetch(
+                                        "bangumi",
+                                        str(result["bangumi_hit"].get("id")
+                                            or "")) or [])
                             except Exception:  # noqa: BLE001
                                 result["bangumi_cast"] = []
     except Exception as exc:  # noqa: BLE001

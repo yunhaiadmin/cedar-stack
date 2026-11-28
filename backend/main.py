@@ -79,6 +79,9 @@ from backend.api.admin_apikey import router as admin_apikey_router
 from backend.api.orders_admin import admin_orders_router
 from backend.api.coupons_admin import admin_coupons_router
 from backend.api.admin_player_blacklist import admin_player_blacklist_router
+from backend.api.admin_plugins import router as admin_plugins_router
+from backend.api.plugin_dispatch import admin_router as plugin_dispatch_admin_router
+from backend.api.plugin_dispatch import user_router as plugin_dispatch_user_router
 from backend.api.admin_softdecode import admin_softdecode_router
 from backend.api.admin_danmaku import admin_danmaku_router
 from backend.api.admin_login_lockout import admin_login_lockout_router
@@ -223,124 +226,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — 过滤装不上也不能阻止面板启动
         logger.warning(f"内容可见性未生效（按不过滤处理）: {e}")
 
-    # 崩溃残留的收尾 + 长期运行的后台维护（扫描标志 / 过期会话 / 转码目录 / 字幕缓存），
-    # 见 backend/emby_server/maintenance.py。维护失败不影响启动。
+    # 后台任务（清单已收编到 backend/background_tasks.py 注册表，
+    # 与 worker.py 共用一份；插件体系一期调度器收编）：非 api 角色
+    # 才在本进程补跑 monolith 子集，逐任务口径以注册表为准。
     if not _is_api_role:
-        try:
-            maintenance.run_startup_maintenance()
-            maintenance.start_janitor()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动维护失败（可忽略）: {e}")
+        from backend.background_tasks import start_background_tasks
 
-    # P0-3（2026-10-12）：SA token 冷启动预铸。部署后第一次播放要现换 token
-    # （约 300~600ms），这里提前为所有 SA 换好写进缓存。后台线程跑，
-    # 不阻塞启动；失败静默（播放时按需换取兜底）。
-    if not _is_api_role:
-        try:
-            import threading
-
-            def _premint_in_bg():
-                try:
-                    from backend.emby_server import drive_auth
-                    # 启动期错峰，避免 100 个 RSA 签名+HTTPS POST 集中打满 CPU 与刚启动的维护任务抢资源
-                    _delay = env_float("SA_PREMINT_STARTUP_DELAY_SECONDS", 60.0, 0.0)
-                    _stagger = env_float("SA_PREMINT_STAGGER_SECONDS", 180.0, 0.0)
-                    time.sleep(_delay)
-                    drive_auth.premint_tokens(max_workers=2, stagger_seconds=_stagger)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"SA token 预铸失败（可忽略）: {e}")
-
-            _t = threading.Thread(target=_premint_in_bg,
-                                  name="sa-premint-startup", daemon=True)
-            _t.start()
-            logger.info("SA token 预铸已在后台启动")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动 SA token 预铸失败（可忽略）: {e}")
-
-
-        # 分层扫描 L2/L3（v2.40.0）：SCAN_LAYERED=1 时启动后台补全 worker，
-        # 把 L1 落下的待补全条目（side 图片/NFO/TMDB）慢慢补完。失败不影响启动。
-    if not _is_api_role:
-        try:
-            from backend.emby_server import enrich_worker
-            enrich_worker.start()
-            logger.info("后台补全 worker 已启动（分层扫描 L2/L3）")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动补全 worker 失败（可忽略）: {e}")
-
-        # 媒体信息探测（M11）：以前只有 backend/worker.py 起它，单体部署（python serve.py、
-        # 未设 AETRIX_ROLE）从来没有探测 worker —— pending 只增不减。
-        # 与 worker.py 共用同一个幂等入口 probe_worker.start()。
-    if not _is_api_role:
-        try:
-            from backend.emby_server import probe_worker
-            if probe_worker.start():
-                logger.info("媒体信息探测 worker 已启动")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动探测 worker 失败（可忽略）: {e}")
-
-        # 软件授权校验（发行版专用）：总开关 AETRIX_LICENSE_ENFORCE
-        # 默认关，关时 start() 直接返回 False、零行为变化（自家部署
-        # 永不受影响）；发行包默认开，启动后异步首验 + 每 24 小时
-        # 复验，绝不阻塞启动。与 worker.py 共用同一幂等入口。
-    if not _is_api_role:
-        try:
-            from backend import license_client
-            license_client.start()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动软件授权校验失败（可忽略）: {e}")
-
-        # 订阅到期提醒：会员到期前按 7/3/1 天提前通知（否则只能等用户自己想起来续费）。
-        # 与维护一样是后台线程，失败不影响启动；EA 侧不启动（见 backend/reminders.py）。
-    if not _is_api_role:
-        try:
-            reminders.start_reminder_scheduler()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动到期提醒失败（可忽略）: {e}")
-
-    # 系统告警：后台指标越线时通知管理员。总开关默认关（见 backend/system_alerts.py），
-    # 没开时线程空转等待，不打扰任何现有行为；EA 侧不启动（多台 EA 会重复打扰）。
-    if not _is_api_role:
-        try:
-            from backend import system_alerts
-            system_alerts.start_alert_scheduler()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动系统告警检查失败（可忽略）: {e}")
-
-        # 定时扫描：用户在后台「元数据与刮削」里自己决定开不开、几点扫；
-        # 默认关闭，不打扰任何现有行为。失败不影响启动。
-    if not _is_api_role:
-        try:
-            from backend.emby_server import auto_scan
-            auto_scan.start_auto_scan_scheduler()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动定时扫描调度失败（可忽略）: {e}")
-        # 动态媒体库定时刷新（2026-11-28）：与 worker 双入口、进程内防重；
-        # 刷新占用以 next_refresh_at 租约互斥，多进程不会双刷。
-    if not _is_api_role:
-        try:
-            from backend.emby_server import dynamic_library
-            dynamic_library.start_dynamic_library_scheduler()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动动态媒体库调度失败（可忽略）: {e}")
-        # 追新：默认关闭，不打扰任何现有行为。失败不影响启动。
-    if not _is_api_role:
-        try:
-            from backend.emby_server import change_watcher
-            change_watcher.start_chase_new_watcher()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动追新线程失败（可忽略）: {e}")
-
-        # 本机目录实时监听（v2.44.0）：容器重启后自动重建，路径从库里读、不写死。
-        # 失败/不可用就降级为定时扫描，不影响启动，也不影响扫描与播放。
-        try:
-            from backend.emby_server import fs_watcher
-            if fs_watcher.start_fs_watcher():
-                logger.info("本机目录实时监听已启动（新片入库会自动触发增量扫描）")
-            else:
-                logger.info("本机目录实时监听未启用，已降级为定时扫描")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"启动目录监听失败（已降级为定时扫描）: {e}")
+        start_background_tasks("monolith", log=logger)
 
     # 外部服务能力落地：管理员配过的出站代理要写回进程环境变量（否则重启后失效），
     # 邮件 / Telegram 通知渠道也在这里按最新配置重建。没配过的能力什么都不做。
@@ -349,6 +241,16 @@ async def lifespan(app: FastAPI):
             integrations.apply_all(db)
     except Exception as e:  # noqa: BLE001 — 能力落地失败不能拦住启动
         logger.warning(f"外部服务能力未落地（可忽略）: {e}")
+
+    # 插件宿主装配（插件体系一期）：同步内置插件登记并装载已启用
+    # 插件；计划任务只在非 api 角色进程托管（api 角色由 worker 进程
+    # 托管，与后台任务分工一致）。失败只记日志，不拦启动。
+    try:
+        from backend.plugins.host import host as _plugin_host
+
+        _plugin_host.bootstrap(start_tasks=not _is_api_role)
+    except Exception as e:  # noqa: BLE001 — 插件装配失败不能拦住启动
+        logger.warning(f"插件宿主装配失败（可忽略）: {e}")
 
     # 节点健康检查：后台进程探测流媒体节点，摘除不健康的（2026-10-09）
     try:
@@ -1057,6 +959,9 @@ app.include_router(admin_orders_router)
 # 优惠券管理（v2.10.0）：券的 CRUD / 核销记录 / 开关，见 backend/api/coupons_admin.py
 app.include_router(admin_coupons_router)
 # 播放器登录黑名单（2026-10-30）：规则读写，见 backend/api/admin_player_blacklist.py
+app.include_router(admin_plugins_router)
+app.include_router(plugin_dispatch_admin_router)
+app.include_router(plugin_dispatch_user_router)
 app.include_router(admin_player_blacklist_router)
 # 网页软解开关（2026-11-14 批 2）：开关读写，见 backend/api/admin_softdecode.py
 app.include_router(admin_softdecode_router)
