@@ -250,6 +250,16 @@ def write_back(db, item, probe: dict) -> None:
         item.duration_ticks = ticks
     if probe.get("moov_position"):
         item.moov_position = probe["moov_position"]
+    # 片头片尾一期：章节原文落 chapters_json 并同步派生 chapter 来源片段
+    # （空章节不覆盖旧数据，口径见 media_segments.apply_probe_chapters）。
+    if probe.get("chapters"):
+        try:
+            from backend.emby_server import media_segments as _segments_mod
+
+            _segments_mod.apply_probe_chapters(db, item, probe["chapters"])
+        except Exception:  # noqa: BLE001 — 章节落库失败不影响探测主结果
+            logger.warning("按需探测：章节写库失败 item=%s",
+                           getattr(item, "id", "?"), exc_info=True)
     try:
         replace_streams(db, item, probe.get("streams"))
     except Exception as exc:  # noqa: BLE001 — 轨道写失败不影响条目级信息落库
@@ -332,6 +342,16 @@ def _backfill_sibling_rows(db, item, probe: dict) -> None:
             sib.duration_ticks = ticks
         if probe.get("moov_position"):
             sib.moov_position = probe["moov_position"]
+        # 片头片尾一期：同文件行共享章节与派生片段（同一文件只探测一次，
+        # 章节结论对同文件各行同样成立）。
+        if probe.get("chapters"):
+            try:
+                from backend.emby_server import media_segments as _segments_mod
+
+                _segments_mod.apply_probe_chapters(db, sib, probe["chapters"])
+            except Exception:  # noqa: BLE001
+                logger.warning("探测同行回填：章节写库失败 item=%s",
+                               getattr(sib, "id", "?"))
         try:
             replace_streams(db, sib, probe.get("streams"))
         except Exception:  # noqa: BLE001

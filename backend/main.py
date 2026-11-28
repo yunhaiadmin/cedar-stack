@@ -52,6 +52,7 @@ from backend.api.library_cover import router as library_cover_router
 from backend.api.media_library import mirror_router as cover_mirror_router
 from backend.api.media_library import router as media_library_router
 from backend.api.admin_artwork import router as admin_artwork_router
+from backend.api.admin_segments import router as admin_segments_router
 from backend.api.library_order import router as library_order_router
 from backend.api.home_summary import router as home_summary_router
 from backend.api.homepage_sections import router as homepage_sections_router
@@ -1140,6 +1141,7 @@ app.include_router(media_library_router)
 # 图床镜像出图（批一）：无前缀，即 /cdn/covers/{hash}，公开出图
 app.include_router(cover_mirror_router)
 app.include_router(admin_artwork_router)
+app.include_router(admin_segments_router)
 app.include_router(library_order_router)
 # 多服运营：服的增删改查 / 每服运营数据 / 切换当前服（见 backend/realms.py）
 app.include_router(realms_router)

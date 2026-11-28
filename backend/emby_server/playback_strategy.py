@@ -86,22 +86,11 @@ KEY_BYOS_DIRECT_GRAY = "byos_direct_gray_enabled"
 #: 池不是一个池子）；关掉即回到 quota 现行口径（115 优先 / 409 明示）。
 #: 默认开。仅 SystemConfig 键（非 env）。
 KEY_USERCOPY_QUOTA_RELAY_FALLBACK = "usercopy_quota_relay_fallback_enabled"
-#: IntroDB 自动片头片尾（2026-10-17 用户拍板学 raisemby）：开启时播放信息
-#: 组装 Chapters 会把众包库 api.introdb.app 的分段并入手打标记。默认开。
-KEY_INTRODB_ENABLED = "introdb_enabled"
-
-
-def introdb_enabled(db: Session) -> bool:
-    """IntroDB 自动片头片尾开关（默认开）。
-
-    读失败 fail-safe 回默认开并记日志——开关读不到时不该悄悄关掉功能。
-    """
-    try:
-        raw = (store.get_value(db, KEY_INTRODB_ENABLED, "true") or "").strip().lower()
-    except Exception:  # noqa: BLE001 - 测试桩/异常 DB 场景下保默认
-        logger.warning("introdb_enabled 读取失败，回默认开", exc_info=True)
-        return True
-    return raw not in ("0", "false", "no", "off")
+#: 旧 IntroDB 开关（KEY_INTRODB_ENABLED / introdb_enabled）已于片头片尾
+#: 一期（2026-11-28）删除：该管道从未接通（api 侧取数实现早已删除、开关
+#: 全仓无调用方）。新片头片尾走 emby_media_segments 片段表 + 章节派生 /
+#: 手动标记，总开关为 media_segments_enabled（见 emby_server/
+#: media_segments.py）；在线片头库作为新来源二期接入同一张表。
 
 STRATEGY_RELAY = "relay"
 STRATEGY_DIRECT = "direct"

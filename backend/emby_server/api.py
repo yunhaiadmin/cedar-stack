@@ -1573,13 +1573,18 @@ def _default_audio_stream_index(media_streams: list) -> int | None:
 
 
 def _chapters_for_item(db, item) -> list:
-    """片头片尾标记 → Chapters（_item_dto 详情与 _media_source 共用一套）。
+    """章节 + 片头片尾标记 → Chapters（_item_dto 详情与 _media_source 共用一套）。
 
-    片头识别已于 2026-11-13 随批 3 删除下线（intro_marker/introdb 模块
-    已删、标记数据留表）：恒返回空集，播放器不再收到片头跳过段；
-    调用方签名与返回形态不变。
+    片头片尾一期（2026-11-28，NovaEmby 借鉴 2）复活：真实章节
+    （chapters_json，探测 -show_chapters 落库）以 MarkerType='Chapter'
+    下发；片段表（emby_media_segments）的胜出片段转标记章节
+    （intro → IntroStart/IntroEnd、outro → CreditsStart）。
+    组装与优先级解析见 media_segments.build_chapters_dto。
+    旧 intro_marker / introdb 管道（2026-11-13 删除）不复活。
     """
-    return []
+    from backend.emby_server import media_segments as _segments_mod
+
+    return _segments_mod.build_chapters_dto(db, item)
 
 
 # 文件扩展名 -> 容器格式的安全映射（只做 container 回退，不猜测编码）。
@@ -8899,6 +8904,130 @@ async def video_hls(
     if transcode_path.startswith("stream."):
         return await video_stream(item_id, request, user, db)
     raise HTTPException(status_code=404, detail="服务端转码已移除，请使用直连播放")
+
+
+# ==================== 片头片尾（Media Segments，一期 2026-11-28） ====================
+# 设计稿 design-2-intro-skip.md §4.2 / §4.3。片段表是唯一事实来源，
+# 两个通道（Chapters 主通道见 _chapters_for_item；本节为辅通道与管理口）
+# 都只读本地表，播放热路径零外呼。
+
+@emby_router.get("/emby/MediaSegments/{item_id}")
+@emby_router.get("/MediaSegments/{item_id}")
+def get_media_segments(
+    item_id: str,
+    request: Request,
+    user: models.WebUser = Depends(get_emby_user),
+    db: Session = Depends(get_db),
+):
+    """辅通道：Jellyfin 形只读片段端点。
+
+    响应信封 {Items, TotalRecordCount, StartIndex}，Type 为 Jellyfin
+    枚举（Intro/Recap/Outro/Preview/Commercial）；支持
+    includeSegmentTypes 按类型过滤。可见性与详情接口同口径。
+    """
+    from backend.emby_server import media_segments as _segments_mod
+
+    item = _require_visible_item(db, user, item_id)
+    include = _segments_mod.normalize_include_types(
+        request.query_params.get("includeSegmentTypes"))
+    return _segments_mod.media_segments_payload(db, item, include)
+
+
+def _require_segment_admin(user) -> None:
+    """IntroMarkers 写口径：仅站内管理员（is_staff 且角色可写）。"""
+    from backend import admin_roles
+
+    if not (getattr(user, "is_staff", False) and admin_roles.can_write(user)):
+        raise HTTPException(status_code=403, detail="需要管理员写权限")
+
+
+def _segment_or_404(db: Session, item, segment_id: int):
+    row = (db.query(em.MediaSegment)
+           .filter_by(id=segment_id, item_id=item.id).first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="片段不存在")
+    return row
+
+
+@emby_router.get("/emby/Items/{item_id}/IntroMarkers")
+@emby_router.get("/Items/{item_id}/IntroMarkers")
+def get_intro_markers(
+    item_id: str,
+    user: models.WebUser = Depends(get_emby_user),
+    db: Session = Depends(get_db),
+):
+    """旧路径形状的读口：全部片段行（含 suppressed），登录且条目可见即可。"""
+    from backend.emby_server import media_segments as _segments_mod
+
+    item = _require_visible_item(db, user, item_id)
+    rows = _segments_mod.all_segments(db, item)
+    items = [_segments_mod.segment_row_dto(r, item.guid) for r in rows]
+    return {"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}
+
+
+@emby_router.post("/emby/Items/{item_id}/IntroMarkers")
+@emby_router.post("/Items/{item_id}/IntroMarkers")
+def create_intro_marker(
+    item_id: str,
+    payload: dict = Body(...),
+    user: models.WebUser = Depends(get_emby_user),
+    db: Session = Depends(get_db),
+):
+    """手动标记（仅管理员）：新建 / 更新一条 manual 片段。"""
+    from backend.emby_server import media_segments as _segments_mod
+
+    _require_segment_admin(user)
+    item = _require_visible_item(db, user, item_id)
+    row = _segments_mod.create_manual_segment(
+        db, item, str(payload.get("segment_type") or ""),
+        payload.get("start_ticks"), payload.get("end_ticks"))
+    db.commit()
+    db.refresh(row)
+    return _segments_mod.segment_row_dto(row, item.guid)
+
+
+@emby_router.delete("/emby/Items/{item_id}/IntroMarkers/{segment_id}")
+@emby_router.delete("/Items/{item_id}/IntroMarkers/{segment_id}")
+def delete_intro_marker(
+    item_id: str,
+    segment_id: int,
+    user: models.WebUser = Depends(get_emby_user),
+    db: Session = Depends(get_db),
+):
+    """删除手动片段（仅管理员）；自动片段不删、用 suppress 禁用。"""
+    from backend.emby_server import media_segments as _segments_mod
+
+    _require_segment_admin(user)
+    item = _require_visible_item(db, user, item_id)
+    row = _segment_or_404(db, item, segment_id)
+    if row.source != "manual":
+        raise HTTPException(status_code=400,
+                            detail="自动片段请用禁用（suppress），不直接删除")
+    _segments_mod.delete_segment(db, row)
+    db.commit()
+    return {"ok": True}
+
+
+@emby_router.post("/emby/Items/{item_id}/IntroMarkers/{segment_id}/suppress")
+@emby_router.post("/Items/{item_id}/IntroMarkers/{segment_id}/suppress")
+def suppress_intro_marker(
+    item_id: str,
+    segment_id: int,
+    payload: dict = Body(...),
+    user: models.WebUser = Depends(get_emby_user),
+    db: Session = Depends(get_db),
+):
+    """禁用 / 恢复一条自动片段（仅管理员）：禁用后不再下发，
+    且后续章节同步不会把它复活。"""
+    from backend.emby_server import media_segments as _segments_mod
+
+    _require_segment_admin(user)
+    item = _require_visible_item(db, user, item_id)
+    row = _segment_or_404(db, item, segment_id)
+    _segments_mod.set_suppressed(db, row, bool(payload.get("is_suppressed", True)))
+    db.commit()
+    db.refresh(row)
+    return _segments_mod.segment_row_dto(row, item.guid)
 
 
 # ==================== 拆分说明（v2.13.0）====================

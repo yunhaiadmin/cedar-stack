@@ -1259,6 +1259,14 @@ def _auto_migrate():
             ("poster_blur_hash", "VARCHAR(64)", "NULL"),
             ("backdrop_blur_hash", "VARCHAR(64)", "NULL"),
         ]),
+        # 片头片尾一期（2026-11-28，NovaEmby 借鉴 2）：emby_items 加
+        # chapters_json（ffprobe 章节原文快照，探测写回时落）。老库补列
+        # 后为 NULL（= 尚未探到章节），随自然重探补齐、不批量重探存量。
+        # 片段表 emby_media_segments 是新表，由 create_all 建，不在此列。
+        # 末尾追加。
+        ("emby_items", [
+            ("chapters_json", "TEXT", "NULL"),
+        ]),
     ]
 
     _newly_added_columns: list[tuple[str, str]] = []

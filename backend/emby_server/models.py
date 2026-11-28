@@ -339,6 +339,11 @@ class MediaItem(Base):
     content_hash = Column(String(40), nullable=True)  # 索引 = idx_item_content_hash（_LEGACY_INDEXES）；不设 index=True 防 ix_ 重复（C-06）
     content_hash_algo = Column(String(16), nullable=True)
     identity_json = Column(Text, nullable=True)
+    # 片头片尾一期（2026-11-28，NovaEmby 借鉴 2）：ffprobe 章节原文快照
+    # [{name, start_ticks}]（Text 存 JSON，与 identity_json 同口径）；只存
+    # 名字与起点，终点由下一章起点 / 条目时长推导。NULL = 尚未探到章节。
+    # 派生片段落 emby_media_segments（MediaSegment），不在此列重复存。
+    chapters_json = Column(Text, nullable=True)
     # Drive 链接分享（2026-10-19 播放事故治本）：播放 302 是 usercontent 匿名
     # 直链，要求文件有 anyone reader 权限。新文件入库后 drive_share 模块异步
     # 补开；enrich janitor 巡检兜底。NULL=尚未确认，True=已确认，False=待重试。
@@ -589,6 +594,38 @@ class UserPersonFavorite(Base):
     name = Column(String(200), nullable=False)
     image = Column(String(1024))
     created_at = Column(DateTime, default=datetime.now)
+
+
+class MediaSegment(Base):
+    """片头片尾片段（设计稿 design-2-intro-skip.md §3.1）。
+
+    片段的唯一事实来源：一切来源（manual 手动 / fixed 固定规则 / chapter
+    章节派生 / theintrodb、introdb 在线库 / fingerprint 音频指纹）都先落
+    这张表，下发（Chapters 主通道 + MediaSegments 辅通道）只读本地表。
+    每种 segment_type 每来源至多一行（唯一约束），下发时按优先级
+    manual > fixed > chapter > theintrodb/introdb > fingerprint 取胜出者。
+    outro 的 end_ticks 可为 NULL（= 播到文件结束，下发时用条目时长补）。
+    is_suppressed = 管理员禁用该自动片段：不下发，且自动同步不得复活它。
+    """
+
+    __tablename__ = "emby_media_segments"
+    __table_args__ = (
+        Index("idx_segment_item", "item_id"),
+        UniqueConstraint("item_id", "segment_type", "source",
+                         name="uq_segment_item_type_source"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    item_id = Column(Integer, ForeignKey("emby_items.id"), nullable=False)
+    segment_type = Column(String(20), nullable=False)  # intro/recap/outro/preview/commercial
+    start_ticks = Column(BigInteger, nullable=False, default=0)
+    end_ticks = Column(BigInteger, nullable=True)  # outro 可 NULL
+    source = Column(String(20), nullable=False)  # manual/fixed/chapter/theintrodb/introdb/fingerprint
+    source_detail = Column(String(255), nullable=True)  # 人读出处（章节名/规则名/库条目 id）
+    confidence = Column(Float, nullable=True)  # 指纹/在线来源置信度；手动与章节派生为 NULL
+    is_suppressed = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class MediaStream(Base):
