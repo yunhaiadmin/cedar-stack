@@ -126,6 +126,9 @@ def test_spec_table_covers_all_seven_in_restored_order():
         # C-04（2026-11-28）：探测抢单覆盖索引（emby_items，models.py
         # 同名声明，spec 表末尾追加）
         "idx_item_probe_claim",
+        # 2026-11-29：邀请码批次字段对齐按批查码（invitation_codes.batch_id，
+        # models.py 同名声明，spec 表末尾追加）
+        "idx_inv_batch",
     ]
 
 
