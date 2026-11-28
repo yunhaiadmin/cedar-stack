@@ -1278,6 +1278,21 @@ def _auto_migrate():
         ("emby_items", [
             ("chapters_json", "TEXT", "NULL"),
         ]),
+        # 卡码参数补全（2026-11-29，管理端改版第 1 批）：registration_codes
+        # 加 starts_at（生效起始，NULL=立即生效）/ batch_name（批次命名）/
+        # per_user_limit（用户级限领微调）；invitation_codes 加 batch_id /
+        # batch_name 做批次字段对齐。老库补列后全为 NULL = 与升级前行为
+        # 完全一致（卡码立即生效、无批次名、限领走一人一批一码硬规则；
+        # 邀请码无批次不追溯）。末尾追加。
+        ("registration_codes", [
+            ("starts_at", "DATETIME", "NULL"),
+            ("batch_name", "VARCHAR(100)", "NULL"),
+            ("per_user_limit", "INTEGER", "NULL"),
+        ]),
+        ("invitation_codes", [
+            ("batch_id", "VARCHAR(36)", "NULL"),
+            ("batch_name", "VARCHAR(100)", "NULL"),
+        ]),
     ]
 
     _newly_added_columns: list[tuple[str, str]] = []
@@ -1651,6 +1666,12 @@ _LEGACY_INDEXES: tuple[tuple[str, ...], ...] = (
      None,
      "file_path, item_type, video_codec, duration_ticks, last_probed_at, "
      "probe_next_retry_at, library_id"),
+    # 邀请码批次字段对齐（2026-11-29，管理端改版第 1 批）：管理端按批
+    # 筛邀请码走 batch_id；列由上面的 _auto_migrate 先补上，列不存在时
+    # 静默跳过（防御式）。models.py __table_args__ 已声明同名索引
+    # （新库 create_all 自带）。回滚：DROP INDEX idx_inv_batch。
+    ("invitation_codes", "idx_inv_batch", "batch_id", "batch_id",
+     "  🔧 已迁移: invitation_codes.idx_inv_batch（邀请码批次对齐按批查码）"),
 )
 
 

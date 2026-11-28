@@ -438,6 +438,44 @@ def claim_batch(db: Session, code: models.RegistrationCode, user_id: int) -> boo
     return True
 
 
+def batch_per_user_limit(code: models.RegistrationCode) -> Optional[int]:
+    """本批的用户级限领设置（per_user_limit）：NULL/0/负数 = 未设置。
+
+    与一人一批一码硬规则的关系（2026-11-29 参数补全的用户批准口径）：
+    硬规则是「同批一人只许一张」，由 CodeBatchClaim 的 (batch_id, user_id)
+    唯一约束在数据库层兜底，对所有带 batch_id 的码无条件生效。本参数
+    **不得削弱**它——即使管理员把 per_user_limit 填成 5，用户在同一批里
+    领第二张仍会被批次占位挡下。因此本参数只作两件事：把「本批上限」
+    显式声明出来（生成/列表可见），以及在核销预检里做一次计数纵深校验
+    （见 user_batch_redeem_count 与 _redeem_found_code）；有效上限恒为 1。
+    """
+    value = getattr(code, "per_user_limit", None)
+    return int(value) if value and int(value) > 0 else None
+
+
+def user_batch_redeem_count(db: Session, code: models.RegistrationCode,
+                            user_id: int) -> int:
+    """这个用户已核销本批的张数（核销流水口径）。
+
+    无批次（存量码）恒 0。本张码自己的流水由「每人每码一次」负责，
+    这里数的是同批全部码（含本张，调用点在本张未核销时计数即为他张数）。
+    """
+    batch_id = getattr(code, "batch_id", None)
+    if not batch_id or user_id is None:
+        return 0
+    return (
+        db.query(func.count(models.CodeRedemption.id))
+        .join(models.RegistrationCode,
+              models.RegistrationCode.id == models.CodeRedemption.code_id)
+        .filter(
+            models.CodeRedemption.code_kind == REDEMPTION_KIND_REG,
+            models.CodeRedemption.user_id == user_id,
+            models.RegistrationCode.batch_id == batch_id,
+        )
+        .scalar()
+    ) or 0
+
+
 def claim_code(db: Session, code: models.RegistrationCode, user_id: int) -> bool:
     """**原子占位**一次卡码消耗：抢不到（已停用 / 过期 / 用尽）返回 False
 
@@ -509,6 +547,8 @@ CODE_ERROR_EXPIRED = "CODE_EXPIRED"          # 已过期
 CODE_ERROR_NOT_FOUND = "CODE_NOT_FOUND"      # 不存在
 CODE_ERROR_SELF_USED = "CODE_SELF_USED"      # 自己已使用过（每个账号每张码限用一次）
 CODE_ERROR_BATCH_LIMIT = "CODE_BATCH_LIMIT"  # 自己已领过同批的码（每个账号每批限领一张）
+CODE_ERROR_NOT_STARTED = "CODE_NOT_STARTED"  # 尚未到生效起始时间（starts_at，参数补全 2026-11-29）
+CODE_ERROR_USER_LIMIT = "CODE_USER_LIMIT"  # 达到本批的用户级限领上限（per_user_limit，参数补全 2026-11-29）
 CODE_ERROR_NAMED_OTHER = "CODE_NAMED_OTHER"  # 指名码，限指定账号使用
 CODE_ERROR_REGISTER_ONLY = "CODE_REGISTER_ONLY"  # 存量注册码（已停用）走兑换入口
 
@@ -521,7 +561,7 @@ REGISTER_CODE_ONLY_MESSAGE = "注册码已停止使用"
 CLEARLY_INVALID_CODE_ERRORS = frozenset({
     CODE_ERROR_USED_UP, CODE_ERROR_DISABLED, CODE_ERROR_EXPIRED,
     CODE_ERROR_NOT_FOUND, CODE_ERROR_SELF_USED, CODE_ERROR_NAMED_OTHER,
-    CODE_ERROR_BATCH_LIMIT,
+    CODE_ERROR_BATCH_LIMIT, CODE_ERROR_NOT_STARTED, CODE_ERROR_USER_LIMIT,
 })
 
 # 已用尽 / 已被使用的统一用户文案。旧文案有「卡码已用尽」（预检/reg_code_error）
@@ -533,11 +573,25 @@ CODE_USED_UP_MESSAGE = "该卡码已被使用"
 # 用户要能分清是「这张用过了」还是「这批领过了」。
 CODE_BATCH_LIMIT_MESSAGE = "这批卡码每人只能领一个，你已经领过了"
 
+# 用户级限领（per_user_limit）的用户文案：与批次硬规则分开说，
+# 这是「这批给你设了上限、你已领满」的口径。
+CODE_USER_LIMIT_MESSAGE = "你已达到这批卡码的领取上限"
+
+
+def not_started_message(code: models.RegistrationCode) -> str:
+    """未到生效起始时间的人话文案：把生效时刻说清，用户不用猜。"""
+    starts = getattr(code, "starts_at", None)
+    if starts:
+        return f"这批卡码将于 {starts.strftime('%Y-%m-%d %H:%M')} 起生效，请到时再来"
+    return "这批卡码尚未生效，请稍后再来"
+
 
 def reg_code_error(code: models.RegistrationCode) -> Optional[str]:
     """卡码自身可用性检查（不论使用者）"""
     if not code.is_active:
         return "卡码已停用"
+    if getattr(code, "starts_at", None) and code.starts_at > datetime.now():
+        return not_started_message(code)
     if code.expires_at and code.expires_at < datetime.now():
         return "卡码已过期"
     if code.max_uses and code.use_count >= code.max_uses:
@@ -546,9 +600,11 @@ def reg_code_error(code: models.RegistrationCode) -> Optional[str]:
 
 
 def reg_code_error_code(code: models.RegistrationCode) -> Optional[str]:
-    """reg_code_error 的机器码版本（判定顺序必须与 reg_code_error 一致：停用→过期→用尽）"""
+    """reg_code_error 的机器码版本（判定顺序必须与 reg_code_error 一致：停用→未生效→过期→用尽）"""
     if not code.is_active:
         return CODE_ERROR_DISABLED
+    if getattr(code, "starts_at", None) and code.starts_at > datetime.now():
+        return CODE_ERROR_NOT_STARTED
     if code.expires_at and code.expires_at < datetime.now():
         return CODE_ERROR_EXPIRED
     if code.max_uses and code.use_count >= code.max_uses:
@@ -758,6 +814,14 @@ def _redeem_found_code(db: Session, user: models.WebUser,
     if user_already_redeemed_batch(db, code, user.id):
         return {"success": False, "message": CODE_BATCH_LIMIT_MESSAGE,
                 "error_code": CODE_ERROR_BATCH_LIMIT}
+    # 用户级限领（per_user_limit，2026-11-29 参数补全）：批次显式设了上限时
+    # 做一次计数纵深校验。它排在批次硬规则预检之后——硬规则（每批 1 张）
+    # 先行，本检查只在占位记录缺失等纵深场景兜底，永不放宽硬规则。
+    _user_limit = batch_per_user_limit(code)
+    if _user_limit is not None and code.batch_id:
+        if user_batch_redeem_count(db, code, user.id) >= _user_limit:
+            return {"success": False, "message": CODE_USER_LIMIT_MESSAGE,
+                    "error_code": CODE_ERROR_USER_LIMIT}
     if not claim_code(db, code, user.id):
         # 并发下输给同批另一张码时，claim 只报「用尽」口径——复查一次批次
         # 状态，给用户准确原因（对方事务尚未提交时查不到，退回用尽文案）。

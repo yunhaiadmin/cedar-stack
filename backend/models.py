@@ -848,6 +848,18 @@ class RegistrationCode(Base):
     # CodeBatchClaim）。存量行 NULL = 各自成批，不追溯、行为不变；
     # 老库由 database._auto_migrate 补列。
     batch_id = Column(String(36), nullable=True)
+    # ===== 参数补全（2026-11-29，管理端改版第 1 批）=====
+    # 生效起始时间：NULL = 生成即可用；非空时未到点核销直接拒绝
+    # （codes.reg_code_error 的 CODE_ERROR_NOT_STARTED），活动码可提前发。
+    starts_at = Column(DateTime, nullable=True)
+    # 批次命名：整批共用的人类可读名（如「2026 春节活动」），随批写入
+    # 每张码；NULL = 未命名（靠逐码 note 代偿的老口径不变）。
+    batch_name = Column(String(100), nullable=True)
+    # 用户级限领微调：同一用户对同一批的核销上限。NULL/0 = 未设置。
+    # 与一人一批一码硬规则的关系：硬规则（每批 1 张，CodeBatchClaim
+    # 唯一约束）不因本列削弱，本列只作更细粒度上限的显式声明与纵深
+    # 计数校验，有效上限恒为 1（见 codes.batch_per_user_limit）。
+    per_user_limit = Column(Integer, nullable=True)
 
     # 按代理查码（代理中心「我的卡码」）的 idx_reg_code_agent 与按批查码的
     # idx_reg_code_batch 已并入类首 __table_args__ 统一声明；老库由
@@ -1349,11 +1361,17 @@ class InvitationCode(Base):
     __table_args__ = (
         Index('idx_inv_code', 'code'),
         Index('idx_inv_user', 'user_id'),
+        Index('idx_inv_batch', 'batch_id'),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     code = Column(String(20), unique=True, nullable=False, index=True)
     user_id = Column(Integer, ForeignKey('web_users.id'), nullable=False)
+    # 批次字段对齐（2026-11-29，管理端改版第 1 批）：与卡码同一口径——
+    # 一次批量生成整批共用一个 batch_id 并落批次名；存量行 NULL = 无批次，
+    # 不追溯。只做字段对齐，不改邀请业务语义。
+    batch_id = Column(String(36), nullable=True)
+    batch_name = Column(String(100), nullable=True)
     max_uses = Column(Integer, default=100)
     use_count = Column(Integer, default=0)
     reward_points = Column(Integer, default=0)

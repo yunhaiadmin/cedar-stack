@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -161,6 +162,14 @@ def code_dto(db: Session, code: models.RegistrationCode, now: Optional[datetime]
         "expires_at": code.expires_at.isoformat() if code.expires_at else None,
         "used_by": used_by_map.get(code.id) if used_by_map is not None else _code_usernames(db, code),
         "created_at": code.created_at.isoformat() if code.created_at else None,
+        # 批次维度（2026-11-29 参数补全）：管理侧要看得见批——按批筛选、
+        # 批次列表、按批停用/导出都靠 batch_id；batch_name / starts_at /
+        # per_user_limit 是本批的生成参数，随 DTO 一并下发（存量行全 NULL）。
+        "batch_id": getattr(code, "batch_id", None),
+        "batch_name": getattr(code, "batch_name", None),
+        "starts_at": (code.starts_at.isoformat()
+                      if getattr(code, "starts_at", None) else None),
+        "per_user_limit": getattr(code, "per_user_limit", None),
     }
 
 
@@ -175,6 +184,7 @@ def list_codes(
     source: str = "",
     created_by: Optional[int] = None,
     agent_id: Optional[int] = None,
+    batch_id: str = "",
     realm_id: Optional[int] = None,
     limit: int = 100,
     offset: int = 0,
@@ -199,6 +209,9 @@ def list_codes(
         query = query.filter(models.RegistrationCode.created_by == created_by)
     if agent_id:
         query = query.filter(models.RegistrationCode.agent_id == agent_id)
+    if batch_id:
+        # 按批筛选（2026-11-29 参数补全）：batch_id 已有索引，精确匹配
+        query = query.filter(models.RegistrationCode.batch_id == batch_id)
     kw = (keyword or "").strip()
     if kw:
         like = f"%{kw}%"
@@ -402,6 +415,147 @@ def code_stats(
     }
 
 
+# ==================== 卡码批次维度（2026-11-29 参数补全） ====================
+# 一人一批一码（2026-11-23）此前只在核销侧生效：管理侧看不见批、查不了
+# 「某批还剩多少」、停用要逐张 PATCH。本组端点把批次维度补齐：列表聚合、
+# 按批批量停用、按批导出。批次以 batch_id 全局定位（uuid，跨服唯一），
+# 不再叠服作用域；只有列表聚合沿用 list 的服口径方便面板按服看。
+
+
+@admin_ops_router.get("/registration-codes/batches")
+def list_code_batches(
+    current_admin: models.WebUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+    realm_id: Optional[int] = None,
+    limit: int = 100,
+    offset: int = 0,
+):
+    """批次列表：按 batch_id 聚合（总数 / 已核销数 / 可用数 / 批次名 / 出品人）
+
+    只含真批次（batch_id 非空）；存量无批码各自成批、不进此列表。
+    ``realm_id=0`` 看全部服，不传看当前服（与 list 同口径）。
+    """
+    scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
+    base = realms.scope(db.query(models.RegistrationCode),
+                        models.RegistrationCode.realm_id, scope_id)
+    base = base.filter(models.RegistrationCode.batch_id.isnot(None))
+    now = datetime.now()
+    state_expr = _code_state_sql(now)
+    rows = (
+        base.with_entities(
+            models.RegistrationCode.batch_id.label("batch_id"),
+            func.max(models.RegistrationCode.batch_name).label("batch_name"),
+            func.count().label("total"),
+            func.sum(func.coalesce(models.RegistrationCode.use_count, 0)).label("used"),
+            func.sum(case((state_expr == "active", 1), else_=0)).label("active"),
+            func.max(models.RegistrationCode.code_type).label("code_type"),
+            func.max(models.RegistrationCode.reward_type).label("reward_type"),
+            func.max(models.RegistrationCode.realm_id).label("realm_id"),
+            func.max(models.RegistrationCode.created_by).label("created_by"),
+            func.min(models.RegistrationCode.created_at).label("first_created_at"),
+            func.max(models.RegistrationCode.created_at).label("last_created_at"),
+        )
+        .group_by(models.RegistrationCode.batch_id)
+        .order_by(func.max(models.RegistrationCode.created_at).desc())
+        .all()
+    )
+    total = len(rows)
+    limit, offset = pagination_params(limit, offset, default_limit=100, max_limit=300)
+    page = rows[offset:offset + limit]
+    realm_names = {r.id: r.name for r in realms.list_realms(db)}
+    creator_names = (
+        {
+            r[0]: r[1]
+            for r in db.query(models.WebUser.id, models.WebUser.username)
+            .filter(models.WebUser.id.in_({r.created_by for r in page if r.created_by}))
+            .all()
+        }
+        if page
+        else {}
+    )
+    batches = [
+        {
+            "batch_id": r.batch_id,
+            "batch_name": r.batch_name,
+            "total": int(r.total or 0),
+            # 已核销数 = 本批 use_count 合计（与 stats 的 used 同口径）
+            "used": int(r.used or 0),
+            "active": int(r.active or 0),
+            "code_type": int(r.code_type or codes.CODE_TYPE_REGISTER),
+            "code_type_name": codes.CODE_TYPE_NAMES.get(
+                int(r.code_type or codes.CODE_TYPE_REGISTER), "卡码"),
+            "reward_type": r.reward_type or "subscription",
+            "realm_id": r.realm_id,
+            "realm_name": realm_names.get(r.realm_id, "") if r.realm_id else "",
+            "created_by": r.created_by,
+            "created_by_name": creator_names.get(r.created_by, ""),
+            "first_created_at": (r.first_created_at.isoformat()
+                                 if r.first_created_at else None),
+            "last_created_at": (r.last_created_at.isoformat()
+                                if r.last_created_at else None),
+        }
+        for r in page
+    ]
+    return {"total": total, "realm_id": scope_id, "batches": batches}
+
+
+@admin_ops_router.post("/registration-codes/batches/{batch_id}/disable")
+def disable_code_batch(
+    batch_id: str,
+    current_admin: models.WebUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """按批批量停用：整批 is_active=False（只翻启停、不删行，核销痕迹保留）
+
+    与单码 PATCH 停用同一语义；已停用的不重复计数。批次不存在返回 404。
+    """
+    rows = db.query(models.RegistrationCode).filter(
+        models.RegistrationCode.batch_id == batch_id
+    ).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="批次不存在")
+    changed = 0
+    for row in rows:
+        if row.is_active:
+            row.is_active = False
+            changed += 1
+    db.commit()
+
+    _audit(db, current_admin, "disable_registration_code_batch",
+           "registration_code_batch", None,
+           {"batch_id": batch_id, "batch_name": rows[0].batch_name,
+            "total": len(rows), "disabled": changed})
+    db.commit()
+    return {"success": True, "batch_id": batch_id,
+            "total": len(rows), "disabled": changed,
+            "message": f"已停用本批 {changed} 张卡码（共 {len(rows)} 张）"}
+
+
+@admin_ops_router.get("/registration-codes/batches/{batch_id}/export")
+def export_code_batch(
+    batch_id: str,
+    current_admin: models.WebUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """按批导出：纯文本、一行一码（按生成顺序），供把整批发给渠道。
+
+    批次不存在返回 404。与其他 GET 同口径不写审计（读操作）。
+    """
+    rows = (
+        db.query(models.RegistrationCode)
+        .filter(models.RegistrationCode.batch_id == batch_id)
+        .order_by(models.RegistrationCode.id)
+        .all()
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="批次不存在")
+    body = "\n".join(r.code for r in rows) + "\n"
+    return PlainTextResponse(
+        body,
+        headers={"Content-Disposition": f'attachment; filename="batch-{batch_id}.txt"'},
+    )
+
+
 class CodeGenerateRequest(BaseModel):
     """类型化卡码生成"""
     # 默认续期码；ge/le 仍放行 1 是为了让存量调用传 1 时走到端点层的
@@ -423,6 +577,14 @@ class CodeGenerateRequest(BaseModel):
     # 余额型（reward_type=balance）：入账面额（元），字符串收避免 float 丢精度
     balance_value: str = Field(default="0", max_length=32)
     discount_pct: int = Field(default=0, ge=0, le=100)
+    # ===== 参数补全（2026-11-29）=====
+    # 生效起始时间：不填 = 生成即可用；填了则未到点核销拒绝（活动码提前发）
+    starts_at: Optional[datetime] = None
+    # 批次命名：整批共用的人类可读名，随批写入每张码
+    batch_name: str = Field(default="", max_length=100)
+    # 用户级限领微调：0/不填 = 未设置（走一人一批一码硬规则）；
+    # 填了也只作显式声明与纵深校验，不放宽硬规则（见 codes.batch_per_user_limit）
+    per_user_limit: Optional[int] = Field(default=None, ge=0, le=1000)
 
 
 @admin_ops_router.post("/registration-codes/generate")
@@ -460,6 +622,11 @@ def generate_codes(
         raise HTTPException(status_code=400, detail=f"服不存在: #{target_realm}")
 
     expires_at = datetime.now() + timedelta(days=request.expires_days)
+    # 生效起始时间必须早于过期时间，否则这批码永远用不了——生成阶段拦下
+    if request.starts_at is not None and request.starts_at >= expires_at:
+        raise HTTPException(status_code=400, detail="生效时间必须早于过期时间")
+    batch_name = (request.batch_name or "").strip() or None
+    per_user_limit = request.per_user_limit or None
     # 一人一批一码（2026-11-23）：本次生成整批共用一个 batch_id，
     # 核销时同一用户只许领其中一张（见 codes.claim_code）。
     batch_id = codes.new_batch_id()
@@ -522,6 +689,9 @@ def generate_codes(
             balance_value=balance_amount if balance_amount is not None else 0,
             discount_pct=request.discount_pct,
             batch_id=batch_id,
+            starts_at=request.starts_at,
+            batch_name=batch_name,
+            per_user_limit=per_user_limit,
         )
         db.add(code)
         created.append(code)
@@ -537,7 +707,9 @@ def generate_codes(
            {"count": request.count, "code_type": request.code_type, "days": days,
             "is_decoy": request.is_decoy, "target_username": target_username or None,
             "realm_id": target_realm, "reward_type": request.reward_type,
-            "batch_id": batch_id})
+            "batch_id": batch_id, "batch_name": batch_name,
+            "starts_at": request.starts_at.isoformat() if request.starts_at else None,
+            "per_user_limit": per_user_limit})
     db.commit()
 
     if request.reward_type == codes.REWARD_BALANCE:
@@ -549,6 +721,11 @@ def generate_codes(
         "message": gen_message,
         "realm_id": target_realm,
         "realm_name": realm_name,
+        # 批次字段（2026-11-29 参数补全）：生成结果要能直接按批管理
+        "batch_id": batch_id,
+        "batch_name": batch_name,
+        "starts_at": request.starts_at.isoformat() if request.starts_at else None,
+        "per_user_limit": per_user_limit,
         "codes": [
             {"id": c.id, "code": c.code, "days_text": codes.format_days(days),
              "expires_at": c.expires_at.isoformat()}
@@ -1224,6 +1401,9 @@ def _inv_code_dto(code: models.InvitationCode, owner: str, now: datetime) -> dic
         # 本码专属奖励（0 = 跟随全局配置）：apply_invitation 以它优先发奖
         "reward_points": int(code.reward_points or 0),
         "created_at": code.created_at.isoformat() if code.created_at else None,
+        # 批次字段对齐（2026-11-29）：与卡码同口径，存量行为 NULL
+        "batch_id": getattr(code, "batch_id", None),
+        "batch_name": getattr(code, "batch_name", None),
     }
 
 
@@ -1243,6 +1423,8 @@ class InvitationCodeGenerateRequest(BaseModel):
     max_uses: int = Field(default=100, ge=0, le=100000)
     expires_days: int = Field(default=0, ge=0, le=3650)
     whitelist: str = ""
+    # 批次命名（2026-11-29 字段对齐）：整批共用，与卡码 batch_name 同口径
+    batch_name: str = Field(default="", max_length=100)
     # 本批码的专属奖励（积分）：0/不填 = 跟随推广配置 promotion_reward_amount
     # （r31 起接通；2026-10-23 去重后由 promotion.grant 统一发放）
     reward_points: Optional[int] = Field(default=None, ge=0, le=1000000)
@@ -1265,6 +1447,10 @@ def generate_invitation_codes(
                   if request.expires_days > 0 else None)
     whitelist = _normalize_whitelist(request.whitelist)
     batch_reward = int(request.reward_points or 0)
+    # 批次字段对齐（2026-11-29）：一次生成整批共用一个 batch_id（与卡码
+    # 同一生成器），只落字段、不改邀请业务语义。
+    inv_batch_id = codes.new_batch_id()
+    inv_batch_name = (request.batch_name or "").strip() or None
 
     created = []
     for _ in range(request.count):
@@ -1279,6 +1465,8 @@ def generate_invitation_codes(
             expires_at=expires_at,
             is_active=True,
             whitelist=whitelist,
+            batch_id=inv_batch_id,
+            batch_name=inv_batch_name,
         ))
     # 并发撞号重试：两批请求同时生成同码时，唯一索引拦下其中一批；回滚后重生成
     # 本批码号再试一次（同会话撞号 _generate_invite_code 已防住，防的是跨会话）
@@ -1301,13 +1489,16 @@ def generate_invitation_codes(
            {"count": len(created), "owner_user_id": owner.id,
             "max_uses": request.max_uses, "expires_days": request.expires_days,
             "reward_points": batch_reward,
-            "whitelist": whitelist or None})
+            "whitelist": whitelist or None,
+            "batch_id": inv_batch_id, "batch_name": inv_batch_name})
     db.commit()
 
     now = datetime.now()
     return {
         "success": True,
         "message": f"已为「{owner.username}」生成 {len(created)} 个邀请码",
+        "batch_id": inv_batch_id,
+        "batch_name": inv_batch_name,
         "codes": [_inv_code_dto(c, owner.username, now) for c in created],
     }
 
@@ -1405,13 +1596,17 @@ def list_invitation_codes(
     keyword: str = "",
     owner_user_id: Optional[int] = None,
     state: str = "",
+    batch_id: str = "",
     limit: int = 100,
     offset: int = 0,
 ):
-    """邀请码列表（关键字 / 归属人 / 状态筛选 + 使用情况汇总）"""
+    """邀请码列表（关键字 / 归属人 / 状态 / 批次筛选 + 使用情况汇总）"""
     query = db.query(models.InvitationCode)
     if owner_user_id:
         query = query.filter(models.InvitationCode.user_id == owner_user_id)
+    if batch_id:
+        # 按批筛选（2026-11-29 字段对齐）：与卡码 list 同口径精确匹配
+        query = query.filter(models.InvitationCode.batch_id == batch_id)
     kw = (keyword or "").strip().lower()
     if kw:
         query = query.filter(models.InvitationCode.code.ilike(f"%{kw}%"))
