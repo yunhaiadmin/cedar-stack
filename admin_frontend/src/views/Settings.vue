@@ -25,7 +25,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
   Coins, Globe, KeyRound, Layers, Mail, MapPin, Network, Palette, RefreshCw, Save,
-  ShieldCheck, Send, Sparkles, TicketCheck, UserPlus, Wallet, Lock, Zap,
+  ShieldCheck, Send, Sparkles, TicketCheck, Wallet, Lock, Zap,
   History, TriangleAlert, SlidersHorizontal, PlugZap, Rocket, HardDrive, Gauge,
   Download, Cpu, MessageSquareText, PanelBottom, ScrollText, Bot,
 } from 'lucide-vue-next'
@@ -221,32 +221,6 @@ const GROUPS: Group[] = [
         type: 'str',
         hint: '留空使用默认：需要有效的会员订阅才能播放，请先开通会员',
       },
-    ],
-  },
-  {
-    id: 'invitation',
-    title: '邀请奖励',
-    desc: '邀请成功后给邀请人的推广奖励（会员天数）',
-    icon: UserPlus,
-    fields: [
-      // 被邀请人积分奖励与消费返利已随货币下线（2026-11-13）；邀请只剩
-      // 推广奖励（会员天数）与邀请关系本身。
-      {
-        key: 'promotion_reward_enabled',
-        label: '推广奖励',
-        type: 'bool',
-        hint: '邀请成功后给邀请人发一笔会员天数；默认开启。天数为 0 时即使开启也不会发',
-      },
-      {
-        key: 'promotion_reward_type',
-        label: '推广奖励类型',
-        type: 'str',
-        choices: [
-          { value: 'days', label: '有效期（天）' },
-        ],
-        hint: '选「有效期」时给邀请人叠加会员天数，归属当前服',
-      },
-      { key: 'promotion_reward_days', label: '推广奖励·有效期天数', type: 'int', suffix: '天', hint: '类型为「有效期」时生效；0 = 不发', advanced: true },
     ],
   },
   {

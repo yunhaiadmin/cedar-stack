@@ -119,12 +119,6 @@ with SessionLocal() as db:
         db.refresh(u)
     alice, bob, inviter, invitee = users
     alice_id, bob_id, inviter_id, invitee_id = alice.id, bob.id, inviter.id, invitee.id
-    # 邀请人奖励只由推广发放——冒烟按推广口径种配置（开、天数型、30 天），
-    # 下方邀请幂等节的「邀请者 +30 天」期望由此而来（积分型已随货币下线）
-    db.add(models.SystemConfig(key="promotion_reward_enabled", value="true"))
-    db.add(models.SystemConfig(key="promotion_reward_type", value="days"))
-    db.add(models.SystemConfig(key="promotion_reward_amount", value="0"))
-    db.add(models.SystemConfig(key="promotion_reward_days", value="30"))
     db.commit()
 
     inv = models.InvitationCode(code="CCINVITE", user_id=inviter_id, is_active=True, use_count=0)
@@ -133,8 +127,8 @@ with SessionLocal() as db:
 
 
 def invite_reward_points(uid: int) -> int:
-    """该邀请人名下邀请记录的 reward_points：生产按「发放值回填」口径写——
-    天数型奖励回填天数（本冒烟为 30），积分奖励已下线、不会再写积分值。"""
+    """该邀请人名下邀请记录的 reward_points：推广奖励已于 2026-11-29
+    整套删除，恒 0（邀请只落关系）。"""
     with SessionLocal() as db:
         row = db.query(models.InvitationRecord).filter(
             models.InvitationRecord.inviter_id == uid).first()
@@ -168,9 +162,9 @@ with SessionLocal() as db:
     ).count()
 check("邀请幂等：只有 1 条关系记录", rec == 1, f"记录数={rec}")
 check(
-    "邀请幂等：邀请人天数奖励只发一次（30 天）、记录值与天数奖励一致",
-    _membership_days(inviter_id) - before_inviter_days == 30
-    and invite_reward_points(inviter_id) == 30,
+    "邀请幂等：邀请人不发天数奖励（推广奖励已下线）、记录值恒 0",
+    _membership_days(inviter_id) - before_inviter_days == 0
+    and invite_reward_points(inviter_id) == 0,
     f"邀请者 +{_membership_days(inviter_id) - before_inviter_days} 天",
 )
 

@@ -291,7 +291,7 @@ def grant_membership_days(db: Session, user: models.WebUser, days: int,
     # 锁 key 与目标服都在锁外算好：key 用只读快照（不触发建服+commit，与
     # _grant_subscription 同一取法）；claim 在锁外算，避免空库建服时 commit
     # 提前释放 advisory lock。锁序：先拿本锁、再拿任何行锁（与 economy 同款
-    # 纪律）。本函数是卡码核销 / invite_trial / promotion 三处发天的共用口，
+    # 纪律）。本函数是卡码核销 / invite_trial 两处发天的共用口，
     # 锁下沉于此即全覆盖。
     key_realm = _grant_realm_for_key(db, realm_id)
     target = realms.claim(db, realm_id)

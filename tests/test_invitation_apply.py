@@ -1,21 +1,20 @@
-"""分销/邀请第一阶段：推广奖励 + 邀请码白名单 + 注册渠道归因
+"""邀请关系本体：邀请码白名单 / 次数 / 有效期 / 幂等 + 注册渠道归因 + 管理端码管理
 
 全部离线：临时内存 SQLite（**不碰任何生产库/真实配置**），不发网络请求、不起服务。
 
-钉住的是五件容易写错、且写错就直接变成「多发钱/算错账」的事：
+钉住的是几件容易写错的事：
 
-1. **默认不发**：``promotion_reward_enabled`` 出厂 false、金额/天数出厂 0。
-   升级上来的部署邀请成功必须**逐字不变**（只发原有的双向积分）——
-   这条不钉住，以后谁改默认值就是给所有站点静默开了自动发奖。
-2. **开关开着但值是 0 也不发**：不写「+0」的假明细。
-3. **一个被邀请人只发一次**：预查 + ``invitee_id`` 唯一索引双保险。
-4. **邀请关系、双向积分、推广奖励同一个事务**：任一环节冲突整体回滚，
-   不留「关系建了奖没发」或反过来的半截状态。
-5. **归因只认真实成立的邀请**：码无效/白名单未命中时不得记成 invitation；
+1. **邀请只落关系、不发邀请人奖励**：推广奖励（邀请成功给邀请人发会员
+   天数）已于 2026-11-29 整套删除；邀请人的回报只剩好友付费返利
+   （invite_rebate，另一套账）。InvitationRecord.reward_points 恒 0。
+2. **邀请关系幂等**：同一个被邀请人只能建立一次关系，重复调用不二次占名额。
+3. **归因只认真实成立的邀请**：码无效/白名单未命中时不得记成 invitation；
    卡密进门优先级高于邀请码。
 
-另附管理端口径：邀请码批量生成/改配/作废（可逆）与 ``list_users`` 渠道筛选。
-"""
+另附管理端口径：邀请码批量生成/改配/作废（可逆）与 list_users 渠道筛选。
+
+（本文件由 test_promotion.py 于 2026-11-29 推广奖励删除时改名瘦身：
+推广专项用例随机制一并删除，邀请本体用例保留。）"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -24,7 +23,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from backend import models, promotion, realms, register_channel
+from backend import models, realms, register_channel
 from backend.api import admin as admin_api
 from backend.api import admin_ops
 from backend.api.invitation import apply_invitation
@@ -43,16 +42,6 @@ def db():
     finally:
         session.close()
         store.invalidate()
-
-
-@pytest.fixture()
-def realm(db):
-    """先建好当前服：``realms.claim`` 兜底建服时会 commit，别把发奖事务截断"""
-    row = models.ServerRealm(name="主服", slug="main", is_active=True)
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    return row
 
 
 def _user(db, username, *, is_staff=False, channel=None):
@@ -78,51 +67,13 @@ def _code(db, owner, *, code="INVITE001", max_uses=0, whitelist="", expires_at=N
     return row
 
 
-def _policy(db, **values):
-    applied = promotion.write_policy(db, values)
-    db.commit()
-    return applied
-
-
-
-def _rewards(db, inviter_id=None):
-    query = db.query(models.PromotionReward)
-    if inviter_id is not None:
-        query = query.filter(models.PromotionReward.inviter_id == inviter_id)
-    return query.all()
-
-
-
 # ===========================================================================
-# 1. 默认关闭：升级上来绝不多发
+# 1. 邀请只落关系：不发邀请人奖励（推广奖励已于 2026-11-29 整套删除）
 # ===========================================================================
 
-def test_promotion_defaults_are_off(db):
-    # 2026-10-21 A 类摘面板现值对齐：enabled 缺省翻为开（生产现值），
-    # 但金额/天数仍为 0 → 实际不发放（active 口径不变）
-    cfg = promotion.config(db)
-    assert cfg["enabled"] is True
-    assert cfg["amount"] == 0
-    assert cfg["days"] == 0
-    # 开关关着 → 后台必须显示「没在发」，不能看起来像已开启
-    assert promotion.policy_payload(db)["active"] is False
-    assert promotion.reward_type(db) == promotion.TYPE_DAYS
-
-
-def test_grant_is_noop_when_disabled(db):
-    inviter = _user(db, "boss")
-    invitee = _user(db, "newbie")
-    code = _code(db, inviter)
-
-    assert promotion.grant(db, inviter, invitee, code) is None
-    db.commit()
-
-    assert _rewards(db) == []
-
-
-def test_apply_invitation_without_promotion_pays_inviter_nothing(db):
-    """2026-10-23 去重后：推广是邀请人奖励的唯一发放方——它没配数值时
-    邀请人得 0；2026-11-13 货币下线后被邀请人积分奖励一并取消（恒 0）。"""
+def test_apply_invitation_pays_inviter_nothing(db):
+    """推广奖励删除后：邀请成功只建立关系，邀请人奖励恒 0、
+    记录 reward_points 恒 0（返利走 invite_rebate 的另一套账）。"""
     inviter = _user(db, "boss")
     invitee = _user(db, "newbie")
     _code(db, inviter)
@@ -132,136 +83,12 @@ def test_apply_invitation_without_promotion_pays_inviter_nothing(db):
 
     assert result["applied"] is True
     assert result["inviter_reward"] == 0
-    assert _rewards(db) == []          # 推广奖励没开 → 一行都不写
+    rec = db.query(models.InvitationRecord).filter_by(invitee_id=invitee.id).one()
+    assert rec.reward_points == 0
 
 
 # ===========================================================================
-# 2. 开关与阈值：全走 SystemConfig，非法值不许写坏配置
-# ===========================================================================
-
-def test_write_policy_persists_and_clamps(db):
-    applied = _policy(
-        db,
-        **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_AMOUNT: "50",
-           promotion.CONFIG_TYPE: promotion.TYPE_DAYS, promotion.CONFIG_DAYS: "7"},
-    )
-    assert applied[promotion.CONFIG_AMOUNT] == "50"
-    cfg = promotion.config(db)
-    assert cfg["enabled"] is True
-    assert cfg["reward_type"] == promotion.TYPE_DAYS
-    assert cfg["days"] == 7
-    assert promotion.policy_payload(db)["active"] is True
-
-    # 上限：手写坏配置不能变成「发一百万」
-    _policy(db, **{promotion.CONFIG_AMOUNT: "999999999"})
-    assert promotion.config(db)["amount"] == promotion.AMOUNT_MAX
-    _policy(db, **{promotion.CONFIG_DAYS: "-5"})
-    assert promotion.config(db)["days"] == 0
-
-
-def test_write_policy_ignores_unknown_and_invalid(db):
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_AMOUNT: "30"})
-    applied = promotion.write_policy(db, {
-        "promotion_reward_tpye": "typo-key",      # 白名单外
-        promotion.CONFIG_TYPE: "gold",            # 非法枚举
-        promotion.CONFIG_AMOUNT: "not-a-number",  # 非法数值
-    })
-    assert applied == {}                          # 一条都没写
-    db.commit()
-    cfg = promotion.config(db)
-    assert cfg["amount"] == 30                    # 原值完好，没存进半个坏配置
-    assert cfg["reward_type"] == promotion.TYPE_DAYS
-    # 其它 SystemConfig 键不会被这个入口碰到
-    assert not db.query(models.SystemConfig).filter(
-        models.SystemConfig.key == "promotion_reward_tpye").first()
-
-
-# ===========================================================================
-# 3. 发奖：有效期类型（余额/积分型已随货币于 2026-11-13 下线）
-# ===========================================================================
-
-def test_grant_days_extends_membership_and_records_realm(db, realm):
-    inviter = _user(db, "boss")
-    invitee = _user(db, "newbie")
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_TYPE: "days",
-                   promotion.CONFIG_DAYS: "7"})
-
-    row = promotion.grant(db, inviter, invitee, _code(db, inviter))
-    db.commit()
-
-    assert row is not None
-    saved = db.query(models.PromotionReward).filter_by(id=row.id).one()
-    assert saved.reward_type == promotion.TYPE_DAYS
-    assert saved.reward_value == 7
-    assert saved.realm_id == realm.id          # 天发到哪个服必须记下来
-    sub = db.query(models.UserSubscription).filter(
-        models.UserSubscription.user_id == inviter.id).one()
-    assert sub.realm_id == realm.id
-    assert sub.status == "active"
-    assert sub.end_date >= datetime.now() + timedelta(days=6)
-
-
-def test_grant_skips_when_value_is_zero(db):
-    """开关开着但值 0：只记关系、不发奖，也不写「+0」的假明细"""
-    inviter = _user(db, "boss")
-    invitee = _user(db, "newbie")
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_AMOUNT: "0"})
-
-    assert promotion.grant(db, inviter, invitee, _code(db, inviter)) is None
-    db.commit()
-    assert _rewards(db) == []
-    assert promotion.policy_payload(db)["active"] is False
-
-
-def test_grant_is_idempotent_per_invitee(db, realm):
-    inviter = _user(db, "boss")
-    invitee = _user(db, "newbie")
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_TYPE: "days",
-                   promotion.CONFIG_DAYS: "50"})
-    code = _code(db, inviter)
-
-    assert promotion.grant(db, inviter, invitee, code) is not None
-    db.commit()
-    # 同一个被邀请人再来一次（重试/并发/重复调用）必须被预查拦下
-    assert promotion.grant(db, inviter, invitee, code) is None
-    db.commit()
-
-    assert len(_rewards(db)) == 1
-    assert _rewards(db)[0].reward_value == 50   # 没发第二次
-
-
-def test_grant_failure_never_breaks_the_invitation(db, realm):
-    """发奖是附加项：它自己炸了也不能把邀请关系带崩"""
-    inviter = _user(db, "boss")
-    invitee = _user(db, "newbie")
-    _code(db, inviter)
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_TYPE: "days",
-                   promotion.CONFIG_DAYS: "50"})
-
-    def boom(*_a, **_k):
-        raise RuntimeError("会员发放服务炸了")
-
-    from backend import codes as _codes
-    original = _codes.grant_membership_days
-    _codes.grant_membership_days = boom
-    try:
-        assert promotion.grant(db, inviter, invitee, None) is None
-    finally:
-        _codes.grant_membership_days = original
-    db.rollback()
-    # 发奖失败不留下半截：没写明细、没写台账
-    assert _rewards(db) == []
-
-    # 邀请关系照常建立（邀请人只得推广那 50 天，去重后没有第二笔）
-    result = apply_invitation(db, invitee, "INVITE001")
-    db.commit()
-    assert result["applied"] is True
-    assert _rewards(db, inviter.id)[0].reward_value == 50
-    assert len(_rewards(db)) == 1
-
-
-# ===========================================================================
-# 4. 邀请码：白名单 / 次数 / 有效期 / 幂等
+# 2. 邀请码：白名单 / 次数 / 有效期 / 幂等
 # ===========================================================================
 
 def test_apply_invitation_whitelist_blocks_others(db):
@@ -283,8 +110,7 @@ def test_apply_invitation_whitelist_hit_is_case_insensitive(db):
 
     assert apply_invitation(db, bob, "INVITE001")["applied"] is True
     db.commit()
-    # 白名单命中即建立关系；邀请人奖励只走推广（本例未配 → 0），
-    # 被邀请人积分奖励已随货币下线（恒 0）
+    # 白名单命中即建立关系；邀请人奖励（推广奖励）已于 2026-11-29 删除（恒 0）
 
 
 def test_apply_invitation_empty_whitelist_means_unlimited(db):
@@ -324,24 +150,8 @@ def test_apply_invitation_is_idempotent(db):
         == first_uses
 
 
-def test_apply_invitation_still_works_when_promotion_enabled(db, realm):
-    inviter = _user(db, "boss")
-    invitee = _user(db, "newbie")
-    _code(db, inviter)
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_TYPE: "days",
-                   promotion.CONFIG_DAYS: "30"})
-
-    result = apply_invitation(db, invitee, "INVITE001")
-    db.commit()
-
-    assert result["applied"] is True
-    rewards = _rewards(db, inviter.id)
-    assert len(rewards) == 1 and rewards[0].reward_value == 30
-    assert rewards[0].code_id is not None
-
-
 # ===========================================================================
-# 5. 注册渠道归因
+# 3. 注册渠道归因
 # ===========================================================================
 
 def test_register_channel_normalize_and_labels():
@@ -411,7 +221,7 @@ def test_list_users_filters_by_channel(db):
 
 
 # ===========================================================================
-# 6. 管理端：邀请码批量生成 / 改配 / 作废（可逆）
+# 4. 管理端：邀请码批量生成 / 改配 / 作废（可逆）
 # ===========================================================================
 
 def test_generate_invitation_codes_batch(db):
@@ -539,68 +349,6 @@ def test_list_invitation_codes_summary_and_states(db):
     assert used["state_label"] == "已用完"
 
 
-def test_admin_promotion_endpoints_round_trip(db):
-    admin = _user(db, "root", is_staff=True)
-    inviter = _user(db, "boss")
-    _code(db, inviter)
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_TYPE: "days",
-                   promotion.CONFIG_DAYS: "7"})
-    promotion.grant(db, inviter, _user(db, "newbie"), None)
-    db.commit()
-
-    got = admin_ops.get_promotion(current_admin=admin, db=db, limit=100, offset=0)
-    assert got["policy"]["active"] is True
-    assert got["policy"]["days"] == 7
-    assert got["summary"]["total"] == 1
-    assert got["summary"]["reward_24h"] == 1
-    assert got["rewards"][0]["inviter_username"] == "boss"
-    assert got["rewards"][0]["invitee_username"] == "newbie"
-
-    saved = admin_ops.update_promotion_policy(
-        payload=admin_ops.PromotionPolicyRequest(
-            policy={promotion.CONFIG_ENABLED: "false", promotion.CONFIG_DAYS: "99999999"}),
-        current_admin=admin, db=db,
-    )
-    assert saved["policy"]["enabled"] is False
-    # 非法值被夹住，不是原样写库
-    assert saved["policy"]["days"] == promotion.DAYS_MAX
-    assert saved["policy"]["active"] is False
-    assert db.query(models.AdminLog).filter(
-        models.AdminLog.action == "promotion_policy_update").first() is not None
-
-
-def test_promotion_rewards_for_own_user_only(db):
-    inviter = _user(db, "boss")
-    other = _user(db, "rival")
-    _policy(db, **{promotion.CONFIG_ENABLED: "true", promotion.CONFIG_TYPE: "days",
-                   promotion.CONFIG_DAYS: "10"})
-    promotion.grant(db, inviter, _user(db, "newbie"), None)
-    promotion.grant(db, other, _user(db, "other_newbie"), None)
-    db.commit()
-
-    mine = promotion.rewards_for(db, inviter.id, 50)
-    assert len(mine) == 1
-    assert mine[0]["invitee_username"] == "newbie"
-    assert mine[0]["reward_type_label"] == promotion.TYPE_LABELS[promotion.TYPE_DAYS]
-    assert promotion.rewards_for(db, inviter.id, 50)[0]["created_at"]
-
-
-# ===========================================================================
-# 7. 迁移/自愈：四个键必须被登记为系统配置默认值
-# ===========================================================================
-
-def test_system_config_defaults_include_promotion_keys():
-    from backend.config_self_heal import collect_system_config_defaults
-
-    defaults = dict((key, value) for key, value, *_ in collect_system_config_defaults())
-    for key in (promotion.CONFIG_ENABLED, promotion.CONFIG_TYPE,
-                promotion.CONFIG_AMOUNT, promotion.CONFIG_DAYS):
-        assert key in defaults
-    assert defaults[promotion.CONFIG_ENABLED] == "true"   # 2026-10-21 对齐生产现值（金额 0 兜底不发放）
-    assert defaults[promotion.CONFIG_AMOUNT] == "0"
-    assert defaults[promotion.CONFIG_DAYS] == "0"
-
-
 def test_default_realm_still_claimable(db):
-    """兜底建服路径：promotion 走 days 时会经过 realms.claim"""
+    """兜底建服路径：realms.claim(None) 能建出/取到当前服"""
     assert realms.claim(db, None) == realms.active_realm(db).id

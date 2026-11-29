@@ -47,7 +47,7 @@ def db():
     _store.invalidate(
         "welfare_vitality_renew_min", "register_gift_welfare_days",
         "register_gift_view_days", "register_gift_welfare_enabled",
-        "register_gift_view_enabled", "promotion_reward_days",
+        "register_gift_view_enabled",
         "media_seek_daily_limit")
     yield session
     session.close()
@@ -122,13 +122,13 @@ def test_welfare_keys_save_and_read_back(db):
 
 
 def test_economy_keys_save_and_read_back(db):
-    save_config(db, {"promotion_reward_days": "3",
+    save_config(db, {"device_limit_per_user": "3",
                      "media_seek_daily_limit": "45"}, schema="economy")
     db.commit()
-    for key, want in (("promotion_reward_days", "3"),
+    for key, want in (("device_limit_per_user", "3"),
                       ("media_seek_daily_limit", "45")):
         row = db.query(models.SystemConfig).filter(models.SystemConfig.key == key).first()
         assert row is not None and row.value == want
     with pytest.raises(config_schema.ConfigValueError):
-        save_config(db, {"promotion_reward_days": "-1"}, schema="economy")
+        save_config(db, {"device_limit_per_user": "-1"}, schema="economy")
 

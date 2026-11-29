@@ -37,16 +37,6 @@ def check(name, cond):
 def main():
     init_db()
     db = SessionLocal()
-    # 邀请人奖励只由推广发放：冒烟按「天数型」种配置（余额型已随货币下线）
-    for k, v in (("promotion_reward_enabled", "true"),
-                 ("promotion_reward_type", "days"),
-                 ("promotion_reward_days", "7")):
-        row = db.query(models.SystemConfig).filter(models.SystemConfig.key == k).first()
-        if row:
-            row.value = v
-        else:
-            db.add(models.SystemConfig(key=k, value=v))
-    db.commit()
     now = datetime.now()
 
     # ---- 准备测试用户（唯一后缀避免与现有数据冲突） ----
@@ -58,7 +48,7 @@ def main():
     db.refresh(u1)
     db.refresh(u2)
 
-    # ---- 1. 邀请：只落关系 + 推广天数奖励，不再发积分 ----
+    # ---- 1. 邀请：只落关系（推广奖励已于 2026-11-29 整套删除） ----
     print("\n[1] 邀请系统")
     code_str = _generate_invite_code(db)
     code = models.InvitationCode(code=code_str, user_id=u1.id)
@@ -69,16 +59,15 @@ def main():
     check("邀请码应用成功", result.get("applied") is True)
     record = db.query(models.InvitationRecord).filter(
         models.InvitationRecord.invitee_id == u2.id).first()
-    # reward_points 按生产「发放值回填」口径写：天数型奖励回填天数（本冒烟为 7），
-    # 积分奖励已下线、不会再写积分值；天数奖励本身由下一断言验证。
-    check("邀请记录已建立且记录值与天数奖励一致（7 天）",
+    # reward_points 恒 0：邀请人奖励（推广奖励）已整套删除，邀请只落关系。
+    check("邀请记录已建立且奖励值恒 0（推广奖励已下线）",
           record is not None and record.inviter_id == u1.id
-          and (record.reward_points or 0) == 7)
+          and (record.reward_points or 0) == 0)
     inviter_sub = db.query(models.UserSubscription).filter(
         models.UserSubscription.user_id == u1.id,
         models.UserSubscription.status == "active").first()
-    check("邀请人获得推广天数奖励（7 天订阅）",
-          inviter_sub is not None and inviter_sub.end_date > now)
+    check("邀请人未因邀请获得订阅（推广奖励已下线）",
+          inviter_sub is None)
 
     # ---- 2. 卡码（续期型 + 折扣型） ----
     # （旧兑换码体系已于 2026-11-17 删除，本节改走现行卡码核销链
@@ -204,8 +193,6 @@ def main():
         models.ExchangeDiscountCredit.user_id.in_(uids)).delete(synchronize_session=False)
     db.query(models.UserSubscription).filter(
         models.UserSubscription.user_id.in_(uids)).delete(synchronize_session=False)
-    db.query(models.PromotionReward).filter(
-        models.PromotionReward.inviter_id.in_(uids)).delete(synchronize_session=False)
     for obj in [order, ex_sub, ex_disc, reg_pts, plan, record, code]:
         try:
             db.delete(obj)

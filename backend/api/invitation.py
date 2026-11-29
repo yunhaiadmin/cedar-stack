@@ -157,13 +157,13 @@ def _claim_invitation_use(db: Session, code: models.InvitationCode, now: datetim
     # bulk UPDATE 用的是 synchronize_session=False，session 里的 code 实例保持干净；
     # 一旦给它赋值就会变脏，后续 flush 会把这个"读时旧值 +1"的 stale 值写回 DB，
     # 把并发下其它事务刚 +1 好的计数值覆盖掉——正是本修复要消灭的丢更新。
-    # 本函数之后没有任何逻辑再读 code.use_count（promotion.grant 只读 code.id），
+    # 本函数之后没有任何逻辑再读 code.use_count，
     # 所以实例保持未同步是最安全的。
     return True
 
 
 def apply_invitation(db: Session, user: models.WebUser, invite_code: str) -> dict:
-    """注册流程调用：应用邀请码，双向发奖，写邀请记录。失败静默（不阻塞注册）"""
+    """注册流程调用：应用邀请码，写邀请记录。失败静默（不阻塞注册）"""
     config = get_invite_config(db)
     if not config["enabled"] or not invite_code:
         return {"applied": False}
@@ -224,7 +224,8 @@ def apply_invitation(db: Session, user: models.WebUser, invite_code: str) -> dic
         logger.info("邀请码名额并发占位失败: code_id=%s user=%s", code.id, user.id)
         return {"applied": False}
 
-    # 记录邀请关系（reward_points 先占位，promotion 发放后回填实际数值）
+    # 记录邀请关系（reward_points 恒 0：邀请人奖励「推广奖励」已于
+    # 2026-11-29 整套删除；邀请人的回报只剩好友付费返利，见 invite_rebate）
     record = models.InvitationRecord(
         inviter_id=inviter.id,
         invitee_id=user.id,
@@ -232,16 +233,7 @@ def apply_invitation(db: Session, user: models.WebUser, invite_code: str) -> dic
         reward_points=0,
     )
     db.add(record)
-
-    # 邀请人奖励（2026-10-23 去重后由 promotion 唯一发放）：数值 = 码上
-    # 专属奖励优先、否则推广配置（余额积分或会员天数）。它不 flush：
-    # 下面这一次 flush 会把邀请关系、被邀请人奖励、邀请人奖励一起落盘，
-    # 任何一处冲突都整体回滚。发放值回填进邀请关系记录，口径与明细一致。
-    from backend import promotion as promotion_rewards
-
-    granted = promotion_rewards.grant(db, inviter, user, code)
-    inviter_reward = int(granted.reward_value) if granted else 0
-    record.reward_points = inviter_reward
+    inviter_reward = 0
 
     try:
         # 唯一索引 invitee_id 兜底：并发重复调用时让冲突在此暴露并整体回滚，
@@ -260,7 +252,7 @@ def apply_invitation(db: Session, user: models.WebUser, invite_code: str) -> dic
     # 福利试用（2026-11-15 改版）：邀请注册**不再自动发试用**——发放
     # 改走福利码领取（邀请人主动生成码、好友凭码领取，见 invite_trial
     # 的 generate/claim 与注册端点的 trial_code 领取钩子）。本函数只
-    # 建邀请关系与邀请人奖励，口径与改版前一致。
+    # 建邀请关系。
 
     logger.info("邀请关系建立: inviter=%s invitee=%s code_id=%s",
                 inviter.id, user.id, code.id)
@@ -449,27 +441,6 @@ def my_rebates(
             invite_rebate.accrual_dto(r, _mask_username(names.get(r.invitee_id)))
             for r in rows
         ],
-    }
-
-
-@router.get("/promotions")
-def my_promotions(
-    limit: int = 50,
-    current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """我的推广奖励明细（v2.44.0）：邀请成功后另发的那一笔
-
-    与「返利台账」分开：返利是被邀请人充值后按比例分的，这里是邀请即发的一次性
-    奖励，类型可以是余额也可以是会员有效期——合成一张表会说不清「这笔是什么」。
-    """
-    from backend import promotion
-
-    items = promotion.rewards_for(db, current_user.id, limit)
-    return {
-        "total": len(items),
-        "config": promotion.config(db),
-        "rewards": items,
     }
 
 
