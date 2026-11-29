@@ -1610,13 +1610,13 @@ export const saveEnrichEpisodeFields = (title: boolean, overview: boolean, still
     still,
   })
 
-/** 刮削性能参数：env 旋钮 + 后台 UI（Batch 2：线程数/批次/DB 池回到 env-only，面板只读） */
+/** 刮削性能参数：env 旋钮 + 后台 UI（Batch 2：线程数/批次/DB 池回到 env-only，面板不展示） */
 export interface EnrichTuningConfig {
   success: boolean
   values: Record<string, number | boolean>
   raw: Record<string, string>
   from_env: Record<string, boolean>
-  /** Batch 2：env-only 键（面板只读，只写环境变量） */
+  /** Batch 2：env-only 键（面板不展示，只写环境变量） */
   env_only?: string[]
   restart_required: string[]
   order: string[]
