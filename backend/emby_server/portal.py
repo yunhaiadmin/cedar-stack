@@ -2248,6 +2248,25 @@ def thumbs_backfill_run(
     return {"success": True, **result}
 
 
+@admin_emby_router.get("/images/webp/status")
+def webp_backfill_status(
+    staff: models.WebUser = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    """存量图片渐进转 WebP 进度：开关（EMBY_IMAGE_WEBP_BACKFILL，默认关）/ 水位 id"""
+    return {"success": True, **image_store.webp_backfill_status(db)}
+
+
+@admin_emby_router.post("/images/webp/backfill")
+def webp_backfill_run(
+    staff: models.WebUser = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    """手动触发一轮存量图片转 WebP（开关关时返回空结果；维护周期也会自动跑）"""
+    result = image_store.backfill_webp(db)
+    return {"success": True, **result}
+
+
 @admin_emby_router.delete("/libraries/{lib_id}/cover")
 def remove_library_cover(
     lib_id: int,

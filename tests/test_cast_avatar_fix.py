@@ -168,7 +168,7 @@ def test_item_image_resolves_person_id(db, tmp_path):
                               return_value="SERVED") as m_serve:
         got = media_routes.item_image(str(p.id), "Primary", _fake_request(), db)
     assert got == "SERVED"
-    m_serve.assert_called_once_with(str(avatar), None, None)
+    m_serve.assert_called_once_with(str(avatar), None, None, "jpg")
 
 
 def test_item_image_person_without_avatar_404(db):

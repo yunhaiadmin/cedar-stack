@@ -714,6 +714,22 @@ def janitor_tick(heavy: bool = True) -> dict:
                         logger.info("缩略图补生成：本轮 %d 张，水位 id=%d%s",
                                     thumb_result["generated"], thumb_result["last_id"],
                                     "（已补完）" if thumb_result["done"] else "")
+                    # 存量图片渐进转 WebP（默认关）：开关打开才逐批消化，
+                    # 与补生成共用「扫描中/前台活跃让路」的时机，不单开周期
+                    if image_store.webp_backfill_enabled():
+                        try:
+                            webp_result = image_store.backfill_webp(db)
+                            result["webp_backfilled"] = webp_result["converted"]
+                            result["webp_backfill_done"] = webp_result["done"]
+                            if webp_result["converted"]:
+                                logger.info(
+                                    "存量图片转 WebP：本轮 %d 条，水位 id=%d%s",
+                                    webp_result["converted"],
+                                    webp_result["last_id"],
+                                    "（已补完）" if webp_result["done"] else "")
+                        except Exception as exc:
+                            logger.warning("存量图片转 WebP 失败: %s", exc)
+                            db.rollback()
         except Exception as exc:  # noqa: BLE001
             logger.warning("缩略图补生成失败: %s", exc)
             db.rollback()
