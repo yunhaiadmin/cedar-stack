@@ -1174,6 +1174,12 @@ export interface EmbyLibrary {
   item_count: number
   /** 刮削策略：missing_only / 3m / 6m / 1y / all */
   scrape_policy?: string
+  /** 库级元数据语言：null/缺省 = 跟随全站（tmdb_preferred_language） */
+  metadata_language?: string | null
+  /** 库级海报语言：null/缺省 = 跟随全站（tmdb_poster_language） */
+  poster_language?: string | null
+  /** 优先无文字海报（缺省关） */
+  poster_textless_first?: boolean
   /** 管理员直传的媒体库封面；由后端鉴权后返回二进制 */
   cover_url?: string | null
   /** 按发行平台自动生成的虚拟媒体库（无自己的目录） */
