@@ -275,8 +275,10 @@ async def probe_server(kind: str, url: str, config: Optional[dict] = None) -> di
             )
     except ValueError as exc:  # _validate_url 抛出的地址格式问题
         return {"ok": False, "message": str(exc)}
-    except httpx.HTTPError as exc:  # noqa: BLE001 — 网络异常一律转成可读原因
-        return {"ok": False, "message": f"连接失败：{exc}"}
+    except httpx.HTTPError as exc:  # noqa: BLE001 — 网络异常一律转成可读原因（不带 httpx 原始英文上屏）
+        from backend.emby_server.mount_health import friendly_connection_error
+
+        return {"ok": False, "message": friendly_connection_error(exc, "服务")}
     return {"ok": False, "message": "该类型暂不支持体检"}
 
 

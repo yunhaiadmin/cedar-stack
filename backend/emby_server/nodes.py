@@ -45,7 +45,9 @@ from sqlalchemy.orm import Session, with_loader_criteria
 from backend import models, realms
 from backend.database import get_db
 from backend.emby_server import models as em
-from backend.emby_server.mount_health import PANEL_KEY_HEADER, require_panel_key
+from backend.emby_server.mount_health import (
+    PANEL_KEY_HEADER, friendly_connection_error, require_panel_key,
+)
 from backend.emby_server.env_util import env_float
 
 logger = logging.getLogger(__name__)
@@ -448,7 +450,7 @@ async def _get_node(url: str, path: str, timeout: float = NODE_IO_TIMEOUT) -> di
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             resp = await client.get(target, headers=headers)
     except Exception as exc:  # noqa: BLE001 — 网络问题只报告，不影响主流程
-        return {"ok": False, "error": f"无法连接节点: {exc}"}
+        return {"ok": False, "error": friendly_connection_error(exc, "节点")}
     if 300 <= resp.status_code < 400:
         return {"ok": False, "error": f"节点返回重定向 HTTP {resp.status_code}（为安全不跟随，请填写最终地址）"}
     if resp.status_code == 401:
@@ -488,7 +490,7 @@ async def push_scan(url: str, library_id: int, timeout: float = 20.0,
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             resp = await client.post(target, headers=headers, params=params)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"无法连接节点: {exc}"}
+        return {"ok": False, "error": friendly_connection_error(exc, "节点")}
     if 300 <= resp.status_code < 400:
         return {"ok": False, "error": f"节点返回重定向 HTTP {resp.status_code}（为安全不跟随）"}
     if resp.status_code == 401:
