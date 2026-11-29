@@ -60,6 +60,21 @@ PLAYBACK_NODE_PANEL = "panel"
 EA_FETCH_TIMEOUT = env_float("MOUNT_HEALTH_FETCH_TIMEOUT", 60.0)
 
 
+def friendly_connection_error(exc: BaseException, subject: str = "EA") -> str:
+    """把 httpx 的原始英文网络报错翻成人话（不带原文上屏）
+
+    httpx 的异常文案是给开发者看的（``All connection attempts failed`` 之类），
+    原样拼进结论里会一路冒到后台页面与 toast 上。这里按异常类型归类成
+    管理员能看懂、能照着做的一句：超时单独说超时，其余连接类一律
+    「对方没有响应，请确认服务在运行、地址与端口正确」。
+    """
+    import httpx
+
+    if isinstance(exc, httpx.TimeoutException):
+        return f"连接{subject}超时：对方迟迟没有响应，请稍后重试，或检查它是否过载、网络是否通畅"
+    return f"无法连接{subject}：对方没有响应，请确认{subject}正在运行、地址与端口填写正确"
+
+
 # ==================== 面板密钥 ====================
 
 def panel_key() -> str:
@@ -273,7 +288,7 @@ async def fetch_ea_health(base_url: str, timeout: float = EA_FETCH_TIMEOUT) -> d
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             resp = await client.get(url, headers=headers)
     except Exception as exc:  # noqa: BLE001 — 网络问题只报告，不影响保存
-        return {"ok": False, "error": f"无法连接 EA: {exc}"}
+        return {"ok": False, "error": friendly_connection_error(exc, "EA")}
 
     if 300 <= resp.status_code < 400:
         return {"ok": False, "error": f"EA 返回重定向 HTTP {resp.status_code}（为安全不跟随，请填写最终地址）"}
