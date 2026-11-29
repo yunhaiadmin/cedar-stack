@@ -315,6 +315,18 @@ IMAGE_QUEUE_CONFIG_SCHEMA: dict[str, tuple] = {
     "image_queue_concurrency": ("int", 1, 16),
 }
 
+# 截图补剧照（2026-11-29，NovaEmby 借鉴 3）：完全无图的单集后台截帧
+# 补图。读取唯一实现在 episode_still_worker（热读、代码默认兜底：
+# 开关默认开、每晚 100 条、超时 30 秒、探测读量 8MB、并发 1）。
+# 纯 SystemConfig 键，不进 env.example（#1527 先例）。
+EPISODE_STILL_CONFIG_SCHEMA: dict[str, tuple] = {
+    "episode_still_enabled": ("bool",),
+    "episode_still_nightly_limit": ("int", 0, 2000),
+    "episode_still_timeout_sec": ("int", 5, 120),
+    "episode_still_probe_mb": ("int", 1, 50),
+    "episode_still_concurrency": ("int", 1, 2),
+}
+
 # 团队（2026-11-18 重建批 1，用户拍板：定价＝友站三分之一、全部可配）：
 # 读取唯一实现 backend/teams.team_config（热读 ttl=0、带代码默认回退）。
 # 纯 SystemConfig 键，不进 env.example（#1527 先例）。

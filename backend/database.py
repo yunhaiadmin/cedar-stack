@@ -951,6 +951,9 @@ def _auto_migrate():
             # 元数据来源标记：老库补列后为 NULL（历史数据未标记），
             # 由刮削时重新写入；查"刮没刮干净"不再依赖 last_scraped_at 反推。
             ("metadata_source", "VARCHAR(20)", "NULL"),
+            # 截图补剧照（2026-11-29）：Primary 图来源标记。老库补列后
+            # 为 NULL = 未标记，行为与升级前完全一致。
+            ("primary_image_source", "VARCHAR(20)", "NULL"),
             # v2.48.0 软删除：老库补列后全为 NULL = 全部可见，行为与以前完全一致。
             # 回滚：MEDIA_SOFT_DELETE=0 启动时会把已隐藏的行清空（见 _resurrect_soft_deleted）。
             ("deleted_at", "DATETIME", "NULL"),

@@ -521,7 +521,8 @@ def test_background_task_registry_shape():
         "drive_changes", "pan115_mirror",
         "fs_watcher", "list_projection", "item_sort_projection",
         "variant_availability_probe", "drive_cred_maintenance",
-        "cover_mirror", "transfer_variant", "plugins_host",
+        "cover_mirror", "transfer_variant", "episode_still_worker",
+        "plugins_host",
     ]
     # monolith 子集 = 旧 main.py lifespan 的非 api 名单（顺序一致）
     assert monolith == [
