@@ -51,7 +51,7 @@ import {
   updateMount,
 } from '@/api/admin'
 import type {
-  RemoteServerRow, ServerKind, ServerKindMeta, ServerOverview, ServerOverviewRow,
+  RemoteServerRow, ServerKind, ServerKindMeta, ServerOverview, ServerOverviewRealm, ServerOverviewRow,
   ServerOpsSnapshot, ServerProbeResult, ServerSummary, StorageMount,
 } from '@/types'
 import MountSourceEditor from '@/components/MountSourceEditor.vue'
@@ -394,7 +394,7 @@ const warnCount = computed(() => {
 /** 入口表（EA / 已有 Emby）：一行的所有事实都在这几列里 */
 const entryColumns: DataColumn[] = [
   { key: 'name', label: '名称', minWidth: 170, mobile: 'title' },
-  { key: 'kind_label', label: '类型', width: 120 },
+  { key: 'kind_label', label: '类型', width: 120, mobile: 'hide' },
   { key: 'url', label: '地址', minWidth: 190 },
   { key: 'state', label: '连接', width: 170 },
   { key: 'node', label: '节点 / 归属', minWidth: 200 },
@@ -534,6 +534,28 @@ function mountText(mounts: ServerOverviewRow['mounts']): string {
   if (mounts.error) return `体检失败：${mounts.error}`
   if (mounts.failed_count) return `${mounts.failed_count} / ${mounts.total} 条不可达`
   return `${mounts.total} 条全部可达`
+}
+
+/** 最近体检时间：没测过就留空——状态徽章已经说了「未测试」，这里再写一遍是同义重复 */
+function checkedAtText(row: RemoteServerRow): string {
+  return row.last_checked_at ? fmtDate(row.last_checked_at) : ''
+}
+
+/** 管理弹窗里的一行体检结论：时间与说明拼成一句，缺哪项省哪项 */
+function checkedSummary(row: RemoteServerRow): string {
+  return [checkedAtText(row), row.last_check_message || ''].filter(Boolean).join(' · ')
+}
+
+/**
+ * 一个服的全部告警合并成一条：服级告警在前，每台机器的告警带名字跟在后面，
+ * 完全相同的句子去重。手机上一张卡只出一个红框，不再上下刷出两三个。
+ */
+function realmWarningText(card: ServerOverviewRealm, rows: ServerOverviewRow[]): string {
+  const parts: string[] = [...(card.warnings ?? [])]
+  for (const row of rows) {
+    for (const warning of row.warnings ?? []) parts.push(`${row.name}：${warning}`)
+  }
+  return [...new Set(parts)].join('；')
 }
 
 // ==================== 对话框 ====================
@@ -1043,9 +1065,9 @@ function opsStateText(state: string): string {
               </span>
             </div>
 
-          <div v-if="card.warnings?.length" class="warn-box">
-            <span v-for="w in card.warnings" :key="w" class="warn-line">
-              <AlertTriangle :size="13" />{{ w }}
+          <div v-if="realmWarningText(card, entryRows)" class="warn-box">
+            <span class="warn-line">
+              <AlertTriangle :size="13" /><span class="warn-text">{{ realmWarningText(card, entryRows) }}</span>
             </span>
           </div>
 
@@ -1066,6 +1088,7 @@ function opsStateText(state: string): string {
               <div class="name-cell">
                 <span class="name">{{ row.name }}</span>
                 <span class="badges">
+                  <span class="mini-badge local name-kind-badge">{{ row.kind_label }}</span>
                   <span v-if="row.is_current_entry" class="mini-badge ok">当前使用</span>
                   <span v-if="!row.is_enabled" class="mini-badge off">已停用</span>
                   <span v-if="row.realm_name && !scopeAll" class="mini-badge muted">{{ row.realm_name }}</span>
@@ -1085,7 +1108,7 @@ function opsStateText(state: string): string {
             <template #cell-state="{ row }">
               <div class="state-cell">
                 <span class="mini-badge" :class="stateBadge(row)">{{ stateText(row) }}</span>
-                <span class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
+                <span v-if="row.last_checked_at" class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
                 <el-tooltip v-if="row.last_check_message" :content="row.last_check_message" placement="top">
                   <span class="muted sub ellipsis">{{ row.last_check_message }}</span>
                 </el-tooltip>
@@ -1136,20 +1159,15 @@ function opsStateText(state: string): string {
                 v-if="row.kind === 'ea'"
                 size="small"
                 plain
+                class="row-action-btn"
                 @click="openOps(row)"
               >媒体运维</el-button>
               <!-- 一个入口：测试 / 编辑 / 停用启用 / 删除 都在弹窗里 -->
-              <el-button size="small" plain @click="openManage(row)">管理</el-button>
+              <el-button size="small" plain class="row-action-btn" @click="openManage(row)">管理</el-button>
             </template>
 
           </DataTable>
 
-          <!-- 逐行的告警（挂载不可达 / 服不一致 / 连接失败…）：手机端在卡片下方，桌面端也能看全 -->
-          <div v-if="entryRows.some((r) => r.warnings?.length)" class="row-warnings">
-            <span v-for="r in entryRows.filter((x) => x.warnings?.length)" :key="r.id" class="warn-line">
-              <AlertTriangle :size="13" /><b>{{ r.name }}：</b>{{ r.warnings.join('；') }}
-            </span>
-          </div>
         </SectionCard>
       </div>
     </template>
@@ -1203,12 +1221,12 @@ function opsStateText(state: string): string {
           <template #cell-state="{ row }">
             <div class="state-cell">
               <span class="mini-badge" :class="stateBadge(row)">{{ stateText(row) }}</span>
-              <span class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
+              <span v-if="row.last_checked_at" class="muted sub">{{ fmtDate(row.last_checked_at) }}</span>
             </div>
           </template>
           <template #cell-actions="{ row }">
             <!-- 一个入口：测试 / 编辑 / 停用启用 / 删除 都在弹窗里 -->
-            <el-button size="small" plain @click="openManage(row)">管理</el-button>
+            <el-button size="small" plain class="row-action-btn" @click="openManage(row)">管理</el-button>
           </template>
         </DataTable>
       </SectionCard>
@@ -1420,10 +1438,7 @@ function opsStateText(state: string): string {
           <div class="kv-row"><span class="kv-key">连接</span>
             <span class="kv-value">
               <span class="mini-badge" :class="stateBadge(manage.row)">{{ stateText(manage.row) }}</span>
-              <span class="mg-msg">
-                {{ fmtDate(manage.row.last_checked_at) }}
-                <template v-if="manage.row.last_check_message">· {{ manage.row.last_check_message }}</template>
-              </span>
+              <span v-if="checkedSummary(manage.row)" class="mg-msg">{{ checkedSummary(manage.row) }}</span>
             </span>
           </div>
           <div v-if="isEntryRow(manage.row)" class="kv-row"><span class="kv-key">节点认领</span>
@@ -1454,9 +1469,7 @@ function opsStateText(state: string): string {
         >
           <template #title>这台机器有需要处理的事项</template>
           <template #default>
-            <ul class="mg-warn">
-              <li v-for="w in manage.row.warnings" :key="w">{{ w }}</li>
-            </ul>
+            <p class="mg-warn">{{ manage.row.warnings.join('；') }}</p>
           </template>
         </el-alert>
 
@@ -1663,7 +1676,7 @@ function opsStateText(state: string): string {
 .mg-body .kv-row .kv-value { text-align: left; }
 .mg-gap { margin-left: 6px; }
 .mg-msg { display: block; margin-top: 3px; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
-.mg-warn { margin: 0; padding-left: 18px; font-size: var(--ax-fs-aux-sm); line-height: 1.8; }
+.mg-warn { margin: 0; font-size: var(--ax-fs-aux-sm); line-height: 1.8; }
 .mg-hint {
   margin: 0;
   font-size: var(--ax-fs-aux-sm);
@@ -1785,11 +1798,14 @@ html[data-theme='light'] .warn-line {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
 }
 .warn-line svg { flex-shrink: 0; margin-top: 2px; }
+.warn-line b { flex: 0 0 auto; white-space: nowrap; }
+.warn-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 
 /* ==================== 单元格 ==================== */
 .name-cell { display: flex; flex-direction: column; gap: 3px; }
 .name-cell .name { color: var(--au-text); font-weight: var(--font-weight-medium); }
 .badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.name-kind-badge { display: none; }
 .remark { font-size: var(--ax-fs-aux-sm); }
 .url { color: var(--au-text-2); word-break: break-all; font-size: var(--ax-fs-aux); }
 .state-cell { display: flex; flex-direction: column; gap: 3px; }
@@ -1893,4 +1909,9 @@ html[data-theme='light'] .ops-notes {
 }
 
 .realm-card, .server-card { content-visibility: auto; contain-intrinsic-size: auto 280px; }
+
+@media (max-width: 640px) {
+  .name-kind-badge { display: inline-flex; }
+  .row-action-btn { flex: 1 1 0 !important; min-width: 0; }
+}
 </style>
