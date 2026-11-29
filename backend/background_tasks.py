@@ -105,6 +105,16 @@ def variant_probe_in_scheduler_enabled() -> bool:
     return _env_flag("VARIANT_PROBE_IN_SCHEDULER")
 
 
+def episode_still_worker_in_scheduler_enabled() -> bool:
+    """调度器是否拉起截图补剧照 worker（EPISODE_STILL_WORKER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 3 步切换闸：关＝本进程不再拉起 Python 截图补剧照工人
+    （缺剧照剧集改由 Go 工人按同一口径补图）；总开关
+    episode_still_enabled 不动（Go 工人侧同名再查一层）。
+    """
+    return _env_flag("EPISODE_STILL_WORKER_IN_SCHEDULER")
+
+
 def _start_probe():
     if not probe_worker_in_scheduler_enabled():
         logger.info("媒体信息探测 worker 已被调度闸关闭"
@@ -232,6 +242,10 @@ def _start_transfer_variant():
 
 
 def _start_episode_still():
+    if not episode_still_worker_in_scheduler_enabled():
+        logger.info("截图补剧照 worker 已被调度闸关闭"
+                    "（EPISODE_STILL_WORKER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import episode_still_worker
     return episode_still_worker.start()
 
