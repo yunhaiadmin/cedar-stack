@@ -1264,8 +1264,9 @@ def _collect_multisource(item: Any, kind: str, result: dict) -> bool:
         from backend.emby_server import tmdb as _ms_tmdb_mod
         if _ms_tmdb_mod.tmdb_client.configured:
             try:
-                _ms_details = _ms_tmdb_mod.tmdb_client.details(
-                    str(_ms_tmdb), kind)
+                _ms_details = _details_with_lang(
+                    _ms_tmdb_mod.tmdb_client, _ms_tmdb, kind,
+                    _item_library_lang(item)[0])
             except _ms_tmdb_mod.TmdbTransientError:
                 _ms_reason = "details_transient"
                 _ms_details = None
@@ -1554,7 +1555,9 @@ def _fetch_episode_tmdb(item: Any, inherit_parent: Optional[dict],
                        getattr(item, "library_id", None), series_tmdb_id)
         return
     try:
-        ep_data = tmdb_client.find_episode(str(series_tmdb_id), season_no, ep_no)
+        ep_data = tmdb_client.find_episode(
+            str(series_tmdb_id), season_no, ep_no,
+            **_lang_kwargs(_item_library_lang(item)[0]))
     except TmdbTransientError:
         # 瞬态失败不静默：上抛让整条进重试队列（见函数头），
         # 与「TMDB 没这集」的静默路径严格区分
@@ -1580,6 +1583,40 @@ def _fetch_episode_tmdb(item: Any, inherit_parent: Optional[dict],
             logger.debug("单集剧照预热失败: %s", exc)
 
 
+def _item_library_lang(item) -> tuple:
+    """条目所属库的语言三项：(元数据语言覆盖值, 海报语言, 无文字优先)。
+
+    元数据语言返回的是**库级覆盖值**：库没配/非法时为 None（＝跟随
+    全局），调用方据此决定要不要给客户端调用带 lang 参数——None 时
+    按旧签名调用，与库级语言上线前逐字一致。海报语言是已解析值
+    （库级优先、全局兜底）。解析单点在 tmdb 模块（进程内 30 秒
+    缓存）；IO 阶段没有 db 会话，走 db=None 口径。读不到一律回落
+    全局口径，绝不抛错——语言解析不许拖垮刮削主流程。
+    """
+    from backend.emby_server import tmdb as _tmdb_mod
+
+    lib_id = getattr(item, "library_id", None)
+    return (
+        _tmdb_mod.library_metadata_language_override(None, lib_id),
+        _tmdb_mod.poster_language_for_library(None, lib_id),
+        _tmdb_mod.library_poster_textless_first(None, lib_id),
+    )
+
+
+def _details_with_lang(client, tmdb_id, kind, lang):
+    """按库级覆盖值取详情：lang 为 None（库未配语言）时按旧签名
+    调用（不带 lang 参数）；只有库真配了语言才带 lang。"""
+    if lang:
+        return client.details(str(tmdb_id), kind, lang=lang)
+    return client.details(str(tmdb_id), kind)
+
+
+def _lang_kwargs(lang) -> dict:
+    """给 _tmdb_work 这类多参函数拼 lang 关键字：无库级覆盖时返回
+    空 dict（**展开后等于没传，与旧调用签名逐字一致）。"""
+    return {"lang": lang} if lang else {}
+
+
 def _tmdb_plan_for_item(item, nfo_data, kind, needs_repair):
     """根据 item 与 nfo 规划 TMDB 操作（纯函数，无网络调用）。
 
@@ -1588,8 +1625,17 @@ def _tmdb_plan_for_item(item, nfo_data, kind, needs_repair):
     - {"op": "search", ...}：需要按名称搜索
     - {"op": "none"}：无需操作
     """
-    from backend.emby_server.tmdb import tmdb_client, year_from_name_suffix
+    from backend.emby_server.tmdb import (
+        library_metadata_language_override,
+        tmdb_client,
+        year_from_name_suffix,
+    )
 
+    # 库级元数据语言覆盖值（2026-11-29）：库配了合法值才非 None，
+    # 随 plan 走批量/单条两条路；None = 跟随全局，客户端按旧签名
+    # 调用，行为与此前逐字一致
+    _plan_lang = library_metadata_language_override(
+        None, getattr(item, "library_id", None))
     name = getattr(item, "name", None)
     production_year = getattr(item, "production_year", None)
     # WS6 搜索链根治：年份后缀兜底。production_year 为空但名字带 "(YYYY)"
@@ -1616,7 +1662,7 @@ def _tmdb_plan_for_item(item, nfo_data, kind, needs_repair):
             or not (poster_path or primary_image_url))
         if want_details and tmdb_client.configured:
             return {"op": "details", "tmdb_id": tmdb_id, "why": "nfo", "kind": kind,
-            "name": name or "", "year": production_year}
+            "name": name or "", "year": production_year, "lang": _plan_lang}
         return {"op": "none"}
 
     # 2) 影视类：先查别名映射，命中则直接拉详情，否则按名称搜索
@@ -1625,10 +1671,10 @@ def _tmdb_plan_for_item(item, nfo_data, kind, needs_repair):
         alias_id = _alias_tmdb_id(name or "")
         if alias_id:
             return {"op": "details", "tmdb_id": str(alias_id), "why": "alias", "kind": kind,
-            "name": name or "", "year": production_year}
+            "name": name or "", "year": production_year, "lang": _plan_lang}
         return {"op": "search", "name": name or "", "year": production_year,
                 "kind": kind, "existing_id": getattr(item, "tmdb_id", None),
-                "year_from_name_suffix": suffix_year_used}
+                "year_from_name_suffix": suffix_year_used, "lang": _plan_lang}
 
     # 3) 其余情况不做任何操作
     return {"op": "none"}
@@ -1654,7 +1700,7 @@ def _run_tmdb_batch(indexed_plans):
     for key, plan in indexed_plans:
         if plan["op"] == "details":
             r1_keys.append(key)
-            r1_ids.append((plan["tmdb_id"], plan["kind"]))
+            r1_ids.append((plan["tmdb_id"], plan["kind"], plan.get("lang")))
     r1_transient = set()
     r1_details = {}
     if r1_ids:
@@ -1673,12 +1719,12 @@ def _run_tmdb_batch(indexed_plans):
     for key, plan in indexed_plans:
         if plan["op"] == "search":
             r2_keys.append(key)
-            r2_queries.append((plan["name"], plan["year"], plan["kind"]))
+            r2_queries.append((plan["name"], plan["year"], plan["kind"], plan.get("lang")))
         elif plan["op"] == "details" and plan.get("why") == "alias":
             # r1 未命中且非瞬时错误 → stale，用 plan 里的 name/year/kind 回退 search
             if r1_details.get(key) is None and key not in r1_transient:
                 r2_keys.append(key)
-                r2_queries.append((plan["name"], plan["year"], plan["kind"]))
+                r2_queries.append((plan["name"], plan["year"], plan["kind"], plan.get("lang")))
                 r2_is_stale[key] = True
     r2_hits = {}
     r2_transient = set()
@@ -1700,10 +1746,10 @@ def _run_tmdb_batch(indexed_plans):
         hit = r2_hits[key]
         if hit is not None:
             r3_keys.append(key)
-            r3_ids.append((str(hit["id"]), plan["kind"]))
+            r3_ids.append((str(hit["id"]), plan["kind"], plan.get("lang")))
         elif plan.get("existing_id"):
             r3_keys.append(key)
-            r3_ids.append((plan["existing_id"], plan["kind"]))
+            r3_ids.append((plan["existing_id"], plan["kind"], plan.get("lang")))
     r3_details = {}
     r3_transient = set()
     if r3_ids:
@@ -2190,7 +2236,8 @@ def _reject_gate_hit_with_existing_fallback(result: dict, item: Any, kind: str,
     if not existing_tmdb:
         return
     try:
-        details = tmdb_client.details(str(existing_tmdb), kind)
+        details = _details_with_lang(
+            tmdb_client, existing_tmdb, kind, _item_library_lang(item)[0])
     except _GateTransient:
         result["ok"] = False
         result["error"] = "tmdb transient, retry later"
@@ -2224,6 +2271,11 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
     kind = tmdb_ctx["kind"]
     needs_repair = tmdb_ctx["needs_repair"]
     nfo_data = result.get("nfo_data")
+    # 库级语言三项（2026-11-29）：本条目整轮 TMDB 取数/取图都按所属库
+    # 解析（库级优先、全局兜底）；未配库语言时等价于现行全局口径
+    _meta_lang, _poster_pref, _poster_textless = _item_library_lang(item)
+    # 无库级覆盖时不给 _tmdb_work 传 lang 关键字（与旧调用签名逐字一致）
+    _lang_kw = _lang_kwargs(_meta_lang)
     # 3. TMDB（NFO 有 tmdb_id 就不搜，只按需取详情补图/补缺；
     # v2.56.0 起 TMDB 为主：不再跳过任何条目，豆瓣只在 TMDB 未命中时兜底）
     # result["tmdb_id"] 已在 pre 阶段赋值（NFO 有 tmdb_id 时）
@@ -2242,7 +2294,7 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                         or not (item.imdb_id and item.aliases))
                     if want_details and tmdb_client.configured:
                         _hit, details = _sc._tmdb_work(
-                            False, "", None, kind, tmdb_id, True)
+                            False, "", None, kind, tmdb_id, True, **_lang_kw)
                         result["tmdb_details"] = details
                 elif tmdb_client.configured and kind in ("series", "movie"):
                     # 处方 12・零 API 别名匹配：同一部剧已在库里（换文件名/换译名重扫）
@@ -2252,7 +2304,7 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                     if alias_id:
                         progress.note_stage("enrich_alias_hit")
                         _hit, details = _sc._tmdb_work(
-                            False, "", None, kind, alias_id, True)
+                            False, "", None, kind, alias_id, True, **_lang_kw)
                         if details is None:
                             progress.note_stage("enrich_alias_stale")
                             logger.warning(
@@ -2260,7 +2312,7 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                                 alias_id, item.name)
                             hit, details = _sc._tmdb_work(
                                 True, item.name or "", item.production_year, kind,
-                                None, True)
+                                None, True, **_lang_kw)
                             result["tmdb_hit"] = hit
                             if hit and hit.get("id"):
                                 result["tmdb_id"] = str(hit["id"])
@@ -2270,7 +2322,7 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                     else:
                         hit, details = _sc._tmdb_work(
                             True, item.name or "", item.production_year, kind,
-                            getattr(item, "tmdb_id", None), True)
+                            getattr(item, "tmdb_id", None), True, **_lang_kw)
                         result["tmdb_hit"] = hit
                         result["tmdb_details"] = details
         # 文件夹名并行候选重试（2026-11-11 刮削查因修复 1/4）：存名这一轮
@@ -2291,7 +2343,7 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
             _f_hit, _f_details = _sc._tmdb_work(
                 True, _f_title,
                 _f_year if _f_year is not None else item.production_year,
-                kind, None, True)
+                kind, None, True, **_lang_kw)
             if _f_hit:
                 result["tmdb_hit"] = _f_hit
                 result["tmdb_details"] = _f_details
@@ -2389,7 +2441,8 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
             _gate_transient = False
             if _gate_evidence is None and _raw_details is None:
                 try:
-                    _fresh = tmdb_client.details(str(_gate_cand), kind)
+                    _fresh = _details_with_lang(
+                        tmdb_client, _gate_cand, kind, _meta_lang)
                     if _fresh is not None:
                         result["tmdb_details"] = _fresh
                         _gate_evidence = _fresh
@@ -2484,14 +2537,18 @@ def _enrich_fetch_tmdb_post(result: dict, item: Any, tmdb_ctx: dict,
                                 _gate_cand, _det_names)
 # 原语言海报（StrmAssistant #10）：IO 阶段预取语言偏好的海报，
         # 写库阶段直接用（写事务里不碰网络，见模块注释处方 1）。
-        # poster_language() == "system" 时 images_with_language 返回 None，不额外请求。
+        # 解析出的海报语言 == "system" 且未开无文字优先时不预取，不额外请求。
         try:
-            from backend.emby_server.tmdb import poster_language as _poster_lang
-            if _poster_lang() != "system":
+            # 海报语言按条目所属库解析（_poster_pref，函数头已算好）：
+            # 非 system 或开了无文字优先才预取，其余口径不额外请求
+            if _poster_pref != "system" or _poster_textless:
                 _hit_for_img = result.get("tmdb_hit") or {}
                 _tid = str(_hit_for_img.get("id") or getattr(item, "tmdb_id", "") or "")
                 if _tid:
-                    result["tmdb_images_lang"] = tmdb_client.images_with_language(_tid, kind)
+                    result["tmdb_images_lang"] = tmdb_client.images_with_language(
+                        _tid, kind, poster_pref=_poster_pref,
+                        textless_first=_poster_textless)
+                    result["tmdb_poster_textless_first"] = _poster_textless
         except Exception:
             result["tmdb_images_lang"] = None
         # v2.57.0 提速包 item2：pre 阶段已在豆瓣封禁期判定跳过（TMDB 预搜索
@@ -2918,7 +2975,9 @@ def _enrich_season_posters_io(db, snapshot: Any, fetched: dict) -> None:
         if season_number is None:
             continue
         try:
-            url = tmdb_client.season_poster(tmdb_id, season_number)
+            url = tmdb_client.season_poster(
+                tmdb_id, season_number,
+                **_lang_kwargs(_item_library_lang(snapshot)[0]))
         except TmdbTransientError:
             # 瞬态失败整条送回重试队列（与主流程同口径），不静默吞掉
             raise
@@ -3236,7 +3295,8 @@ def _enrich_apply(db, item: Any, fetched: dict) -> None:
                 tmdb_client.apply_details(item, details)
             if needs_repair or not (item.poster_path or item.primary_image_url):
                 tmdb_client.apply_images(item, details,
-                                         images_lang=fetched.get("tmdb_images_lang"))
+                                         images_lang=fetched.get("tmdb_images_lang"),
+                                         textless_first=bool(fetched.get("tmdb_poster_textless_first")))
         if nfo_data:
             nfo_lib.apply_nfo(item, nfo_data, kind,
                                           skip_overview=_ep_skip_overview,
@@ -3287,7 +3347,8 @@ def _enrich_apply(db, item: Any, fetched: dict) -> None:
         tmdb_client.apply_details(item, fetched["tmdb_details"])
         if not (item.poster_path or item.primary_image_url):
             tmdb_client.apply_images(item, fetched["tmdb_details"],
-                                     images_lang=fetched.get("tmdb_images_lang"))
+                                     images_lang=fetched.get("tmdb_images_lang"),
+                                     textless_first=bool(fetched.get("tmdb_poster_textless_first")))
         if item.metadata_source == "none":
             # 标记纠正：详情已真实落库，'none'（搜过无果）不再成立；
             # 不纠正的话后续一切按 source 的统计/巡检都继续误判这批条目。
@@ -6752,7 +6813,14 @@ def _enrich_apply_two_stage(db, item: Any, fetched: dict,
             try:
                 from backend.emby_server.tmdb import tmdb_client as _tmdb_client
 
-                _details_fetcher = _tmdb_client.details
+                _id_lang = _item_library_lang(item)[0]
+                if _id_lang:
+                    from functools import partial as _partial
+
+                    _details_fetcher = _partial(
+                        _tmdb_client.details, lang=_id_lang)
+                else:
+                    _details_fetcher = _tmdb_client.details
             except Exception:  # noqa: BLE001 — 客户端不可用时只读已有证据
                 _details_fetcher = None
             res = ts.apply_identity(
@@ -6817,8 +6885,17 @@ def _enrich_apply_two_stage(db, item: Any, fetched: dict,
             try:
                 from backend.emby_server.tmdb import tmdb_client as _tmdb_client
 
-                _fill_details_fetcher = _tmdb_client.details
-                _fill_aggregate_fetcher = _tmdb_client.aggregate_credits
+                _fill_lang = _item_library_lang(item)[0]
+                if _fill_lang:
+                    from functools import partial as _partial
+
+                    _fill_details_fetcher = _partial(
+                        _tmdb_client.details, lang=_fill_lang)
+                    _fill_aggregate_fetcher = _partial(
+                        _tmdb_client.aggregate_credits, lang=_fill_lang)
+                else:
+                    _fill_details_fetcher = _tmdb_client.details
+                    _fill_aggregate_fetcher = _tmdb_client.aggregate_credits
             except Exception:  # noqa: BLE001 — 客户端不可用时只读已有证据
                 _fill_details_fetcher = None
                 _fill_aggregate_fetcher = None

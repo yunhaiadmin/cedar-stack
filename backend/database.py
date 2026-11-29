@@ -1199,6 +1199,14 @@ def _auto_migrate():
         ("emby_libraries", [
             ("direct_play", "BOOLEAN", "0"),
         ]),
+        # 库级元数据/海报语言（NovaEmby 借鉴第 2 项，2026-11-29）：老库补列后
+        # metadata_language / poster_language 为 NULL = 跟随全站，
+        # poster_textless_first = 0（关），与升级前行为逐字一致。
+        ("emby_libraries", [
+            ("metadata_language", "VARCHAR(16)", "NULL"),
+            ("poster_language", "VARCHAR(16)", "NULL"),
+            ("poster_textless_first", "BOOLEAN", "0"),
+        ]),
         # 补资料轻量化 P5（2026-11-04）：字段补齐「已跑过一轮」独立标记列。
         # 旧口径复用 enrich_priority=-10 当标记，与 CMS 入库优先级撞值。
         # 老库补列后为 0（False）= 未补过；存量误终态行由 janitor 回捞巡检
