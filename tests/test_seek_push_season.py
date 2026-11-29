@@ -43,7 +43,7 @@ def db(tmp_path):
 def _mp_server(db):
     row = models.RemoteServer(
         name="MoviePilot", kind="moviepilot", url="http://mp.local:3000",
-        config=json.dumps({"username": "u", "password": "p",
+        config=json.dumps({"api_token": "fake-token",
                            "save_path": "/downloads"}),
         is_enabled=True, last_check_ok=True,
     )
@@ -157,9 +157,6 @@ def test_subscribe_payload_includes_season_zero(monkeypatch):
 
     captured = {}
 
-    async def fake_login(base_url, username, password, timeout=15.0):
-        return {"ok": True, "token": "jwt", "message": ""}
-
     class _Resp:
         status_code = 200
 
@@ -178,12 +175,13 @@ def test_subscribe_payload_includes_season_zero(monkeypatch):
 
         async def post(self, url, json=None, headers=None):
             captured["payload"] = json
+            captured["headers"] = headers or {}
             return _Resp()
 
-    monkeypatch.setattr(moviepilot, "login", fake_login)
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
     result = asyncio.run(moviepilot.subscribe(
-        "http://mp.local:3000", username="u", password="p",
+        "http://mp.local:3000", api_token="fake-token",
         name="某剧", season=0))
     assert result["ok"] is True
     assert captured["payload"]["season"] == 0
+    assert captured["headers"].get("X-Api-Key") == "fake-token"

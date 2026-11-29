@@ -108,9 +108,8 @@ def _missing_required(kind: str, url: str, config: dict) -> Optional[str]:
     """类型层面的必填校验（比「地址填了就行」更早给出可读提示）"""
     if kind == "qbittorrent" and not str(config.get("username") or "").strip():
         return "qBittorrent 需要用户名（Web UI 的登录名）"
-    if kind == "moviepilot" and not (str(config.get("api_key") or "").strip()
-                                     or str(config.get("username") or "").strip()):
-        return "MoviePilot 至少填一项凭据：API 密钥（查订阅）或用户名 + 密码（提交订阅）"
+    if kind == "moviepilot" and not str(config.get("api_token") or "").strip():
+        return "MoviePilot 需要填写 API 密钥（API_TOKEN）"
     return None
 
 

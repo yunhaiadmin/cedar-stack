@@ -6,7 +6,7 @@
 
 本脚本真的起三个 HTTP 服务（不是打桩）：
 1. **假 MoviePilot**：`/api/v1/subscribe/list?token=`（API_TOKEN 校验）、
-   `/api/v1/login/access-token`（用户名密码换 JWT）、`POST /api/v1/subscribe/`（要 Bearer）；
+   `POST /api/v1/subscribe/`（只认请求头 `X-Api-Key`，一把密钥既查也订）；
 2. **假 qBittorrent**：`/api/v2/auth/login`（错密码回 "Fails."）、`/api/v2/app/version`、
    `/api/v2/torrents/add`（要 SID Cookie）；
 3. **真 EA**（`emby_api.main`），验证「设为当前使用」会真的把旧配置键换过去并拉挂载体检。
@@ -76,10 +76,8 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 suf = str(random.randint(100000, 999999))
 STAFF_PASSWORD = "pass12345"
 MP_TOKEN = f"mp-api-token-{suf}"
-MP_USER, MP_PASS = f"mp-{suf}", "mp-pass-1234"
 QB_USER, QB_PASS = f"qb-{suf}", "qb-pass-1234"
-# 这两个字符串绝不能出现在任何接口响应里
-MP_PASSWORD = MP_PASS
+# 这个字符串绝不能出现在任何接口响应里
 QB_PASSWORD = QB_PASS
 
 
@@ -101,7 +99,7 @@ def wait_ready(url: str, path: str = "/api/health") -> bool:
 
 # ==================== 1. 假 MoviePilot + 假 qBittorrent ====================
 
-CALLS: dict = {"subscribe": [], "torrents": [], "mp_logins": 0, "qb_logins": 0}
+CALLS: dict = {"subscribe": [], "torrents": [], "qb_logins": 0}
 fake = FastAPI()
 
 
@@ -113,17 +111,9 @@ async def mp_list(request: Request):
     return [{"id": 1, "name": "已有的订阅"}]
 
 
-@fake.post("/api/v1/login/access-token")
-async def mp_login(username: str = Form(...), password: str = Form(...)):
-    CALLS["mp_logins"] += 1
-    if (username, password) != (MP_USER, MP_PASS):
-        raise HTTPException(400, "用户名或密码错误")
-    return {"access_token": "fake-jwt", "token_type": "bearer"}
-
-
 @fake.post("/api/v1/subscribe/")
 async def mp_subscribe(payload: dict, request: Request):
-    if request.headers.get("Authorization") != "Bearer fake-jwt":
+    if request.headers.get("X-Api-Key") != MP_TOKEN:
         raise HTTPException(401, "token校验不通过")
     CALLS["subscribe"].append(payload)
     return {"success": True, "message": "订阅已添加", "data": {"id": 42}}
@@ -245,20 +235,20 @@ try:
     print("\n--- 新增并体检 ---")
     r = client.post("/api/admin/servers", headers=H, json={
         "name": f"主站 MoviePilot{suf}", "kind": "moviepilot", "url": fake_url,
-        "config": {"api_key": MP_TOKEN, "username": MP_USER, "password": MP_PASS},
+        "config": {"api_token": MP_TOKEN},
     })
     mp = (r.json() if r.status_code == 200 else {}).get("server") or {}
     mp_id = mp.get("id")
     check("MoviePilot 新增成功且体检通过",
           r.status_code == 200 and mp.get("last_check_ok") is True,
           str(mp.get("last_check_message"))[:90])
-    check("能查订阅（API 密钥有效）", CALLS["mp_logins"] >= 0 and "订阅" in (mp.get("last_check_message") or ""),
+    check("能查订阅（API 密钥有效）", "API 密钥可用" in (mp.get("last_check_message") or ""),
           str(mp.get("last_check_message"))[:90])
-    check("能提交订阅（用户名密码可登录）", "能提交订阅" in (mp.get("last_check_message") or ""),
+    check("能提交订阅（同一把密钥可提交）", "也可提交订阅" in (mp.get("last_check_message") or ""),
           str(mp.get("last_check_message"))[:90])
     check("MoviePilot 配置里不回密钥明文",
-          "api_key" not in (mp.get("config") or {}) and "password" not in (mp.get("config") or {})
-          and set(mp.get("secret_keys") or []) == {"api_key", "password"},
+          "api_token" not in (mp.get("config") or {})
+          and set(mp.get("secret_keys") or []) == {"api_token"},
           str(mp.get("secret_keys")))
 
     r = client.post("/api/admin/servers", headers=H, json={
@@ -284,7 +274,7 @@ try:
 
     r = client.post("/api/admin/servers", headers=H, json={
         "name": f"连不上的 MoviePilot{suf}", "kind": "moviepilot", "url": "http://127.0.0.1:9",
-        "config": {"api_key": MP_TOKEN},
+        "config": {"api_token": MP_TOKEN},
     })
     dead_mp = (r.json() if r.status_code == 200 else {}).get("server") or {}
     check("连不上的服务不会假成功",
@@ -551,7 +541,6 @@ try:
     print("\n--- 密钥不外泄 ---")
     r = client.get("/api/admin/servers", headers=H)
     text = r.text
-    check("响应里没有 MoviePilot 密码", MP_PASSWORD not in text)
     check("响应里没有 MoviePilot API_TOKEN", MP_TOKEN not in text)
     check("响应里没有 qB 密码", QB_PASSWORD not in text)
     check("响应里没有外部 Emby API Key", "emby-key-x" not in text)
