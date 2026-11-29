@@ -1151,6 +1151,10 @@ export interface EmbyLibrary {
    * 没有封面模板时这个开关是空转的（后端会自己跳过）。
    */
   cover_auto_regen?: boolean
+  /** 封面来源（后端现推）：generated = 自动生成、upload = 管理员直传（受保护，自动更新不覆盖） */
+  cover_source?: 'generated' | 'upload' | null
+  /** 封面刷新档位：off = 不自动更新、on_new = 新片入库时、daily = 每日定时换组 */
+  cover_refresh_mode?: 'off' | 'on_new' | 'daily'
   /** 增量扫描（v2.44.0，默认开）：走目录/文件指纹秒跳，没变动的目录不重扫 */
   incremental_scan?: boolean
   /** 本机目录实时监听（v2.44.0，默认开）：有变动自动触发增量扫描；远程挂载仍靠定时扫描 */
