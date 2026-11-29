@@ -86,6 +86,11 @@ function onConfirm(added: Array<{ path: string; backend: string; mount_id: numbe
     at = editingIndex.value
     next.splice(at, 1)
   }
+  // 换目录替换时把原来那条的播报显示名带过来，别让管理员重填
+  const carriedName = editingIndex.value != null
+    ? (entries.value[editingIndex.value]?.display_name || '')
+    : ''
+  let firstInserted = true
   for (const item of added) {
     const mount = item.mount_id == null
       ? null
@@ -97,11 +102,20 @@ function onConfirm(added: Array<{ path: string; backend: string; mount_id: numbe
       mount_id: item.mount_id,
       mount_name: mount?.name || '',
       source: item.mount_id == null ? 'local' : 'mount',
+      display_name: firstInserted ? carriedName : '',
       raw: item.mount_id == null
         ? item.path
         : `mount://${item.mount_id}${item.path.startsWith('/') ? item.path : `/${item.path}`}`,
     })
+    firstInserted = false
   }
+  emit('update:modelValue', next)
+}
+
+/** 播报显示名：只影响通知文案里这个来源怎么称呼，不改路径本身 */
+function setDisplayName(index: number, value: string) {
+  const next = entries.value.slice()
+  next[index] = { ...next[index], display_name: value }
   emit('update:modelValue', next)
 }
 
@@ -135,6 +149,14 @@ function removeAt(index: number) {
             {{ labelOf(e) }}
           </el-tag>
           <span v-if="hintOf(e)" class="lpm-hint">{{ hintOf(e) }}</span>
+          <el-input
+            :model-value="e.display_name || ''"
+            size="small"
+            class="lpm-alias"
+            placeholder="播报显示名（可选）"
+            title="入库/扫库播报里这个来源显示的名字，如「MP国产剧」；留空用挂载名"
+            @update:model-value="(v: string) => setDisplayName(i, v)"
+          />
         </div>
       </div>
       <button
@@ -163,6 +185,7 @@ function removeAt(index: number) {
     <p class="lpm-hint-block">
       一行一条路径。点「按类型添加路径」选好类型再浏览目录，默认是服务器本地硬盘；
       115 / Rclone 在弹窗的「高级」里。点文件夹图标可以重新浏览这个目录；保存后需要重新扫描一次才会生效。
+      「播报显示名」只决定入库/扫库播报里怎么称呼这个来源，留空就用挂载名。
     </p>
 
     <LibraryPathDialog
@@ -196,6 +219,7 @@ function removeAt(index: number) {
 }
 .lpm-row:hover { border-color: var(--au-border-strong); }
 .lpm-icon { flex: none; color: var(--au-text-3); }
+.lpm-alias { width: 170px; margin-left: 8px; }
 .lpm-main { flex: 1; min-width: 0; }
 .lpm-path {
   display: block;
