@@ -6482,6 +6482,45 @@ def _finish_scan_run(db: Session, run_id: Optional[int], status: str,
         db.rollback()
 
 
+def _merge_targeted_sources(library: emby_models.Library, stats: dict) -> dict:
+    """定向扫描的来源统计与上一份合并：本轮没走的来源保留旧统计。
+
+    定向扫描只走命中前缀的那几条来源，其余来源在本轮 stats 里是
+    files=0 / walk_ms=0 的零条目；整份覆盖会把上次全量扫到的文件数冲掉，
+    管理端再按「files=0 = 为空」计数，就成了「来源 N · 多条为空」的误报
+    （2026-11-29 动漫/国产剧实证）。合并口径只认「没走」：本轮条目无错误、
+    files 与 walk_ms 都为 0 的来源，若上一份统计里有同名条目就换回旧条目；
+    本轮真走过（walk_ms>0 或 files>0）、或真失败（error / unavailable）的
+    一律以本轮为准。返回新字典，不改调用方的 stats（扫描流水记的是本轮
+    自己的结果，不跟着合并）。上一份统计读不到时原样返回。
+    """
+    try:
+        previous = decode_scan_stats(getattr(library, "scan_stats", None))
+        prev_by_label = {
+            str(s.get("label")): s for s in (previous.get("sources") or [])
+            if isinstance(s, dict) and s.get("label")
+        }
+        if not prev_by_label:
+            return stats
+        merged = []
+        for entry in stats.get("sources") or []:
+            if not isinstance(entry, dict):
+                merged.append(entry)
+                continue
+            walked = (int(entry.get("files") or 0) > 0
+                      or int(entry.get("walk_ms") or 0) > 0)
+            failed = bool(entry.get("error")) or entry.get("kind") == "unavailable"
+            prev = prev_by_label.get(str(entry.get("label") or ""))
+            if not walked and not failed and prev is not None:
+                merged.append(prev)
+            else:
+                merged.append(entry)
+        return {**stats, "sources": merged}
+    except Exception as exc:  # noqa: BLE001 — 合并失败不该影响扫描结果落库
+        logger.warning("定向扫描来源统计合并失败，按本轮结果落库: %s", exc)
+        return stats
+
+
 def _write_scan_state(db: Session, library: emby_models.Library, status: str,
                       stats: Optional[dict], error: Optional[str]) -> None:
     """状态 / 统计 / 原因写回媒体库并提交（落盘失败只记日志，不覆盖真实异常）"""
@@ -6489,6 +6528,10 @@ def _write_scan_state(db: Session, library: emby_models.Library, status: str,
     library.last_scan_at = datetime.now()
     library.scan_started_at = None   # 本轮已收尾，不再参与复位判定
     library.scan_status = status
+    if stats and stats.get("targeted_scan"):
+        # 定向扫描只写回合并后的来源统计（见 _merge_targeted_sources）；
+        # 全量扫描仍整份刷新，行为不变。
+        stats = _merge_targeted_sources(library, stats)
     library.scan_stats = encode_scan_stats(stats)
     library.scan_error = (error or "")[:500] or None
     # 列表去重缓存：本轮扫描可能增删改了条目，bump 该库数据版本号
