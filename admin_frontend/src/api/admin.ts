@@ -711,59 +711,6 @@ export const updateInvitationCode = (
 export const revokeInvitationCodes = (ids: number[]) =>
   post<{ success: boolean; message: string; count: number }>('/invitation-codes/revoke', { ids })
 
-// ==================== 推广奖励（v2.44.0 第一阶段） =============
-export interface PromotionPolicy {
-  enabled: boolean
-  reward_type: 'balance' | 'days'
-  amount: number
-  days: number
-  reward_types: string[]
-  reward_type_labels: Record<string, string>
-  /** 真的会发吗（开关开着但值是 0 = 等同没开，后台要看得见） */
-  active: boolean
-}
-
-export interface PromotionRewardRow {
-  id: number
-  invitee_id: number
-  invitee_username: string
-  inviter_username?: string
-  reward_type: string
-  reward_type_label: string
-  reward_value: number
-  realm_id: number | null
-  created_at: string | null
-}
-
-export interface PromotionResponse {
-  success: boolean
-  policy: PromotionPolicy
-  summary: { total: number; reward_24h: number }
-  rewards: PromotionRewardRow[]
-}
-
-export const fetchPromotion = (params: { limit?: number; offset?: number } = {}) =>
-  get<PromotionResponse>('/promotion', params)
-
-/** PUT /promotion/policy 可写的四个键（后端 backend/promotion.py 的白名单） */
-export interface PromotionPolicyWrite {
-  promotion_reward_enabled?: boolean
-  promotion_reward_type?: 'balance' | 'days'
-  promotion_reward_amount?: number
-  promotion_reward_days?: number
-}
-
-/**
- * 写回推广奖励策略（邀请页「推广奖励」卡直接编辑）。
- * 后端只认白名单键、非法值保持原值不动，返回落库后的策略；只读角色会被 403。
- * 「系统设置 → 邀请返利」里的同名字段写的是同一组 SystemConfig 键，两处一致。
- */
-export const updatePromotionPolicy = (policy: PromotionPolicyWrite) =>
-  put<{ success: boolean; applied: Record<string, string>; policy: PromotionPolicy }>(
-    '/promotion/policy',
-    { policy },
-  )
-
 // ==================== 媒体库可见范围：服务器默认 + 指定用户覆盖 =============
 /** 媒体库下拉选项（后端返回的全部库，含启用/虚拟状态） */
 export interface LibraryScopeOption {
