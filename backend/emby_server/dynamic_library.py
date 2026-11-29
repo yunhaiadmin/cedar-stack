@@ -395,6 +395,45 @@ def _source_library_ids(db, rule: dict) -> list[int]:
     return [lid for lid in wanted if lid in keep]
 
 
+def _dedupe_by_identity(rows: list) -> list:
+    """按身份去重（货架「案 A」口径）：同一部片在多个来源库各有一份
+    时只留一个成员。
+
+    身份键与 library_covers 的代表归一键同格式（复用其
+    _identity_key_of）：tmdb 优先、次 imdb；两列都缺时回退
+    external_ids 里的 tmdb/imdb（解析复用 identity_gate
+    _external_ids_map）；仍无身份的条目按条目自身
+    （item:<id>），永不互相去重。
+
+    代表选取与 library_covers.resolve_library_representative /
+    _pick_virtual_representative 同规则：同身份键只留最低 id 行。
+    代表占该身份在 rows 中首次出现的位置（榜单路径即最好名次），
+    其余顺序不变；最终 rank 由调用方按返回顺序连续重排。
+    """
+    from backend.emby_server.library_covers import _identity_key_of
+
+    def _key(item) -> str:
+        tmdb = (getattr(item, "tmdb_id", None) or "").strip()
+        imdb = (getattr(item, "imdb_id", None) or "").strip()
+        if not tmdb or not imdb:
+            ext = identity_gate._external_ids_map(item)
+            tmdb = tmdb or str(ext.get("tmdb") or "").strip()
+            imdb = imdb or str(ext.get("imdb") or "").strip()
+        return _identity_key_of(tmdb, imdb) or f"item:{item.id}"
+
+    order: list = []
+    reps: dict = {}
+    for item in rows:
+        key = _key(item)
+        rep = reps.get(key)
+        if rep is None:
+            reps[key] = item
+            order.append(key)
+        elif item.id < rep.id:
+            reps[key] = item
+    return [reps[key] for key in order]
+
+
 def compute_members(db, rule: dict) -> dict:
     """按规则计算成员（不写库）。
 
@@ -507,6 +546,10 @@ def compute_members(db, rule: dict) -> dict:
     elif sort == "name":
         rows.sort(key=lambda it: (it.sort_name or it.name or "", it.id))
     # sort == 'chart' 时 rows 已按榜单序排好，不再重排
+
+    # 按身份去重（同片多份只留一个代表，见 _dedupe_by_identity）；
+    # limit 在去重后计数，after_filters 仍是去重前的过滤后行数。
+    rows = _dedupe_by_identity(rows)
 
     limit = rule.get("limit", DEFAULT_LIMIT)
     cap = HARD_LIMIT if not limit else min(int(limit), HARD_LIMIT)

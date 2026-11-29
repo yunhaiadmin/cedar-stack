@@ -486,3 +486,107 @@ def test_items_dynamic_disabled_404(db, monkeypatch):
     assert exc.value.status_code == 404
     views = api.user_views(str(7), _user_ns(), db)
     assert all(v["Id"] != lib.guid for v in views["Items"])
+
+
+# ==================== 成员计算：按身份去重 ====================
+# 同一部片在两个来源库各有一份时，动态库只出一个成员（代表口径与
+# 货架「案 A」一致：同身份键只留最低 id 行）。身份键 tmdb 优先、
+# 次 imdb（imdb 可在 external_ids 里），无身份按条目自身不去重。
+
+def test_compute_chart_dedupes_same_tmdb_across_libraries(db, monkeypatch):
+    lib_a = _lib(db, "外语电影")
+    lib_b = _lib(db, "影库")
+    first = _item(db, lib_a, "寄生虫 A", item_type="movie", tmdb_id="496243",
+                  production_year=2019, community_rating=8.5)
+    other = _item(db, lib_a, "其他片", item_type="movie", tmdb_id="777",
+                  production_year=2020, community_rating=8.0)
+    dupe = _item(db, lib_b, "寄生虫 B", item_type="movie", tmdb_id="496243",
+                 production_year=2019, community_rating=8.5)
+    db.commit()
+    assert first.id < dupe.id
+    monkeypatch.setattr(dyn, "fetch_chart_entries", lambda chart: [
+        ("496243", "movie"), ("777", "movie")])
+    out = dyn.compute_members(db, _chart_rule())
+    # 只出一个寄生虫：代表是最低 id 行，占榜单第 1 位，rank 连续重排
+    assert [m["item_id"] for m in out["members"]] == [first.id, other.id]
+    assert [m["rank"] for m in out["members"]] == [0, 1]
+    assert out["stats"]["chart_returned"] == 2
+    assert out["stats"]["matched_local"] == 2
+    assert out["stats"]["total"] == 2
+
+
+def test_compute_dedupes_same_imdb_across_libraries(db):
+    lib_a = _lib(db, "库一")
+    lib_b = _lib(db, "库二")
+    first = _item(db, lib_a, "老片 A", item_type="movie",
+                  imdb_id="tt0111161", production_year=1994,
+                  community_rating=9.3)
+    dupe = _item(db, lib_b, "老片 B", item_type="movie",
+                 imdb_id="tt0111161", production_year=1994,
+                 community_rating=9.3)
+    db.commit()
+    assert first.id < dupe.id
+    out = dyn.compute_members(db, _rule(content_types=["movie"]))
+    assert [m["item_id"] for m in out["members"]] == [first.id]
+    assert out["stats"]["total"] == 1
+
+
+def test_compute_dedupes_imdb_from_external_ids(db):
+    lib_a = _lib(db, "库一")
+    lib_b = _lib(db, "库二")
+    ext = json.dumps({"imdb": "tt0068646"})
+    first = _item(db, lib_a, "教父 A", item_type="movie", external_ids=ext,
+                  production_year=1972, community_rating=9.2)
+    _item(db, lib_b, "教父 B", item_type="movie", external_ids=ext,
+          production_year=1972, community_rating=9.2)
+    db.commit()
+    out = dyn.compute_members(db, _rule(content_types=["movie"]))
+    assert [m["item_id"] for m in out["members"]] == [first.id]
+
+
+def test_compute_dedupe_keeps_distinct_and_unidentified(db):
+    lib_a = _lib(db, "库一")
+    m1 = _item(db, lib_a, "有号甲", item_type="movie", tmdb_id="11",
+               community_rating=9.0)
+    m2 = _item(db, lib_a, "有号乙", item_type="movie", tmdb_id="22",
+               community_rating=8.0)
+    n1 = _item(db, lib_a, "无号甲", item_type="movie", community_rating=7.0)
+    n2 = _item(db, lib_a, "无号乙", item_type="movie", community_rating=6.0)
+    db.commit()
+    out = dyn.compute_members(db, _rule(content_types=["movie"]))
+    assert {m["item_id"] for m in out["members"]} == {
+        m1.id, m2.id, n1.id, n2.id}
+    assert out["stats"]["total"] == 4
+
+
+def test_compute_chart_dedupes_series_across_libraries(db, monkeypatch):
+    lib_a = _lib(db, "日韩剧", collection_type="tvshows")
+    lib_b = _lib(db, "欧美剧", collection_type="tvshows")
+    first = _item(db, lib_a, "剧 A", item_type="series", tmdb_id="80240",
+                  community_rating=8.8)
+    _item(db, lib_b, "剧 B", item_type="series", tmdb_id="80240",
+          community_rating=8.8)
+    db.commit()
+    monkeypatch.setattr(dyn, "fetch_chart_entries", lambda chart: [
+        ("80240", "tv")])
+    out = dyn.compute_members(db, _chart_rule())
+    assert [m["item_id"] for m in out["members"]] == [first.id]
+    assert out["stats"]["total"] == 1
+
+
+def test_compute_limit_counts_after_dedupe(db):
+    lib_a = _lib(db, "库一")
+    lib_b = _lib(db, "库二")
+    a1 = _item(db, lib_a, "甲", item_type="movie", tmdb_id="101",
+               community_rating=9.0)
+    _item(db, lib_b, "甲副本", item_type="movie", tmdb_id="101",
+          community_rating=9.0)
+    b = _item(db, lib_a, "乙", item_type="movie", tmdb_id="102",
+              community_rating=8.0)
+    c = _item(db, lib_a, "丙", item_type="movie", tmdb_id="103",
+              community_rating=7.0)
+    db.commit()
+    out = dyn.compute_members(db, _rule(content_types=["movie"], limit=3))
+    # 4 行 3 身份：去重后 limit=3 出满 3 个不同身份（去重前截断会混入副本）
+    assert [m["item_id"] for m in out["members"]] == [a1.id, b.id, c.id]
+    assert out["stats"]["total"] == 3
