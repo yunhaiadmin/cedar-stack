@@ -233,8 +233,8 @@ const COVER_TEMPLATES: LibOption[] = [
 const coverTemplate = ref<'' | 'poster' | 'visual' | 'filmstrip'>('')
 const coverTitle = ref('')
 const coverSubtitle = ref('')
-/** “新片入库后自动重生成封面”开关：跟着表单一起存（保存走主表单的提交） */
-const coverAutoRegen = ref(false)
+/** 封面刷新档位（off / on_new / daily）：跟着表单一起存（保存走主表单的提交） */
+const coverRefreshMode = ref<'off' | 'on_new' | 'daily'>('off')
 const coverPreviewUrl = ref('')
 const coverPreviewLoading = ref(false)
 const coverPreviewError = ref('')
@@ -284,9 +284,26 @@ async function loadCoverPreview() {
   }
 }
 
+/** 当前封面是手传图时，手动生成会换掉它——先确认再动手（自动路径永不换） */
+async function confirmReplaceManualCover(): Promise<boolean> {
+  const lib = libFormTarget.value
+  if (!lib || lib.cover_source !== 'upload') return true
+  try {
+    await ElMessageBox.confirm(
+      '将覆盖你手动上传的封面，确定继续？',
+      '覆盖手动封面',
+      { type: 'warning', confirmButtonText: '覆盖并生成', cancelButtonText: '取消' }
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function saveCoverConfig() {
   const lib = libFormTarget.value
   if (!lib || !coverTemplate.value) return
+  if (!(await confirmReplaceManualCover())) return
   coverSaving.value = true
   try {
     await renderLibraryCover(lib.id, {
@@ -307,6 +324,7 @@ async function saveCoverConfig() {
 async function regenerateCover() {
   const lib = libFormTarget.value
   if (!lib) return
+  if (!(await confirmReplaceManualCover())) return
   coverRegenerating.value = true
   try {
     await regenerateLibraryCover(lib.id)
@@ -484,7 +502,8 @@ function formFingerprint(): string {
     paths: libForm.path_entries.map((e) => `${e.backend}|${e.mount_id ?? ''}|${e.path}`),
     // 封面“自动更新”开关没有单独的保存按钮，是跟着表单存的 —— 不进指纹的话
     // 只改它时 libFormDirty 为 false，“保存”一直灰着，开关就永远存不进去
-    cover_auto_regen: coverAutoRegen.value,
+    cover_refresh_mode: coverRefreshMode.value,
+    cover_auto_regen: coverRefreshMode.value === 'on_new',
     incremental_scan: incrementalScan.value,
     fs_watch: fsWatch.value,
     // 展示合并开关同理要进指纹：只改它时也得让「保存」亮起来
@@ -543,7 +562,7 @@ function openCreate() {
   coverTemplate.value = ''
   coverTitle.value = ''
   coverSubtitle.value = ''
-  coverAutoRegen.value = false
+  coverRefreshMode.value = 'off'
   coverPreviewUrl.value = ''
   coverPreviewError.value = ''
   // 展示合并开关回缺省：新建库不继承上一个库改过的值
@@ -559,7 +578,7 @@ function openSettings(l: EmbyLibrary) {
   coverTemplate.value = (l.cover_template || '') as typeof coverTemplate.value
   coverTitle.value = l.cover_title || ''
   coverSubtitle.value = l.cover_subtitle || ''
-coverAutoRegen.value = l.cover_auto_regen === true
+coverRefreshMode.value = l.cover_refresh_mode ?? (l.cover_auto_regen === true ? 'on_new' : 'off')
   incrementalScan.value = l.incremental_scan !== false
   fsWatch.value = l.fs_watch !== false
   mergeSame.value = l.merge_same !== false
@@ -659,7 +678,8 @@ async function saveForm(thenScan = false) {
         cover_template: coverTemplate.value || null,
         cover_title: coverTitle.value || null,
         cover_subtitle: coverSubtitle.value || null,
-        cover_auto_regen: coverAutoRegen.value,
+        cover_refresh_mode: coverRefreshMode.value,
+    cover_auto_regen: coverRefreshMode.value === 'on_new',
         incremental_scan: incrementalScan.value,
         fs_watch: fsWatch.value,
         merge_same: mergeSame.value,
@@ -686,7 +706,8 @@ async function saveForm(thenScan = false) {
         cover_template: coverTemplate.value || null,
         cover_title: coverTitle.value || null,
         cover_subtitle: coverSubtitle.value || null,
-        cover_auto_regen: coverAutoRegen.value,
+        cover_refresh_mode: coverRefreshMode.value,
+    cover_auto_regen: coverRefreshMode.value === 'on_new',
         incremental_scan: incrementalScan.value,
         fs_watch: fsWatch.value,
         merge_same: mergeSame.value,
@@ -2671,7 +2692,8 @@ function typeLabel(t: string): string {
           </p>
           <p class="form-hint">
             <strong>封面样式与标题改完要点底部「保存」才生效</strong>——页面上的预览只是预览，
-            不会自动写库；已经生成过的封面在下次「生成封面」或扫描后自动更新时才被替换。
+            不会自动写库；手动上传的封面受保护，自动更新不会覆盖它，只有你手动点生成时
+            才会先弹窗确认再替换。
           </p>
           <div class="lib-cover-edit">
             <div class="lib-cover-thumb">
@@ -2684,6 +2706,15 @@ function typeLabel(t: string): string {
                 <Film :size="20" />
                 <span>未设置封面</span>
               </div>
+              <span v-if="libFormTarget.cover_source === 'upload'" class="lib-cover-badge">
+                手动上传 · 受保护
+              </span>
+              <span
+                v-else-if="libFormTarget.cover_source === 'generated'"
+                class="lib-cover-badge"
+              >
+                自动生成
+              </span>
             </div>
             <div class="lib-cover-upload">
               <input
@@ -2708,7 +2739,7 @@ function typeLabel(t: string): string {
               </div>
               <p class="drawer-hint" style="margin: 6px 0 0">
                 JPG / PNG / WebP，不超过 8 MB。上传即生效，用户端立刻显示这张图；
-                选了自动生成样式并重新生成时，会覆盖这张上传图。
+                上传的封面受保护，任何自动更新都不会覆盖它，只有你手动点生成时才会先确认再覆盖。
               </p>
             </div>
           </div>
@@ -2735,15 +2766,25 @@ function typeLabel(t: string): string {
       选中的样式：{{ optionOf(COVER_TEMPLATES, coverTemplate)?.hint || '不生成，仍用上传的封面' }}
     </p>
     <div class="cover-autogen">
-      <el-switch
-        v-model="coverAutoRegen"
-        active-text="新片入库后自动更新"
-        inactive-text="不自动更新"
-      />
+      <el-radio-group v-model="coverRefreshMode" size="small">
+        <el-radio-button value="off">不自动更新</el-radio-button>
+        <el-radio-button value="on_new">新片入库时</el-radio-button>
+        <el-radio-button value="daily">每日定时换组</el-radio-button>
+      </el-radio-group>
       <p class="drawer-hint" style="margin: 4px 0 0">
-        打开后，这个库每扫完一轮且<b>确实有新片入库时</b>，会自动用最新入库的海报按上面选的样式
-        重新拼一张封面；没有新片就不动它。渲染在<b>后台排队</b>进行，不会拖慢扫描；转场一次入库
-        几百个文件也只会排一个任务，画不出来时旧封面原样保留。默认关闭。
+        <template v-if="coverRefreshMode === 'on_new'">
+          这个库每扫完一轮且<b>确实有新片入库时</b>，会自动用最新入库的海报按上面选的样式
+          重新拼一张封面；没有新片就不动它。渲染在<b>后台排队</b>进行，不会拖慢扫描；
+          画不出来时旧封面原样保留。
+        </template>
+        <template v-else-if="coverRefreshMode === 'daily'">
+          每天定时用最新入库的海报按上面选的样式重新拼一张封面（换组），不依赖扫描；
+          画不出来时旧封面原样保留。
+        </template>
+        <template v-else>
+          封面不会自动更新，只能在你手动点生成时才换。
+        </template>
+        手动上传的封面一律受保护，任何自动更新都不会覆盖它。
         <template v-if="!coverTemplate">
           <br /><span class="field-warn-inline">需先选一个封面样式，否则不会生效。</span>
         </template>

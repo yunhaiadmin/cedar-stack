@@ -216,6 +216,7 @@ html[data-theme='light'] .lib-summary {
   flex-wrap: wrap;
 }
 .lib-cover-thumb {
+  position: relative;
   width: 148px;
   aspect-ratio: 16 / 9;
   flex-shrink: 0;
@@ -223,6 +224,17 @@ html[data-theme='light'] .lib-summary {
   border-radius: var(--au-r-md);
   background: var(--au-bg-soft);
   border: 1px solid var(--au-border);
+}
+.lib-cover-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.62);
 }
 .lib-cover-thumb img {
   width: 100%;
