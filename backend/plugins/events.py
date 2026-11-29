@@ -24,6 +24,7 @@ EVENT_TYPES = frozenset({
     "item.added", "item.enriched", "item.removed",
     "playback.started", "playback.stopped",
     "seek.created", "seek.fulfilled",
+    "ticket.created", "ticket.replied",
     "transfer.terminal",
     "user.registered", "subscription.changed", "scan.completed",
 })

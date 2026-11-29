@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 from sqlalchemy.orm import Session
 
 from backend.plugins import registry
+from backend.plugins.core_api import CoreFacade
 from backend.plugins.events import bus as event_bus
 from backend.plugins.scheduler import scheduler as plugin_scheduler
 
@@ -39,6 +40,8 @@ class PluginContext:
         self._host = host
         self.plugin_id = plugin_id
         self.logger = logging.getLogger(f"plugin.{plugin_id}")
+        #: core_api 门面（契约 1.1）：碰核心能力只许走这里
+        self.core = CoreFacade(plugin_id)
 
     # 契约一：加接口。handler(request: dict) -> (status:int, body:dict)
     def route(self, method: str, path: str, handler: Callable, *,

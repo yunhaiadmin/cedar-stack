@@ -54,6 +54,7 @@ def _row_view(db: Session, row, *, detail: bool = False) -> dict:
         "permissions": manifest.get("permissions") or [],
         "error_count": int(row.error_count or 0),
         "last_error": row.last_error,
+        "data_scope": manifest.get("data_scope") or [],
         "installed_at": row.installed_at.isoformat()
         if row.installed_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
@@ -62,6 +63,7 @@ def _row_view(db: Session, row, *, detail: bool = False) -> dict:
         view["config_spec"] = manifest.get("config_spec") or []
         view["config"] = _config_view(db, row)
         view["install_path"] = row.install_path
+        view["pending_counts"] = registry.pending_counts(db, row.id)
     return view
 
 
@@ -112,7 +114,10 @@ def disable_plugin(plugin_id: str, request: Request,
                    admin: models.WebUser = Depends(get_current_admin),
                    db: Session = Depends(get_db)):
     _get_row_or_404(db, plugin_id)
-    row = registry.set_enabled(db, plugin_id, False)
+    try:
+        row = registry.set_enabled(db, plugin_id, False)
+    except registry.PluginStateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     plugin_host.apply_state(plugin_id)
     _audit(db, admin, "plugin_disable", "plugin", None,
            {"plugin_id": plugin_id}, ip=_ip(request))
@@ -163,8 +168,16 @@ def uninstall_plugin(plugin_id: str, request: Request,
                      db: Session = Depends(get_db)):
     row = _get_row_or_404(db, plugin_id)
     if row.source == registry.SOURCE_BUILTIN:
-        raise HTTPException(status_code=400,
-                            detail="内置插件不可卸载，只能禁用")
+        # 内置卸载 = 墓碑（design-4 第四节）：置 uninstalled、清配置
+        # 与 KV、业务数据默认保留；sync_builtin 不复活，可一键重装。
+        registry.mark_uninstalled(db, plugin_id)
+        plugin_host.apply_state(plugin_id)
+        _audit(db, admin, "plugin_uninstall", "plugin", None,
+               {"plugin_id": plugin_id, "source": "builtin",
+                "tombstone": True}, ip=_ip(request))
+        db.commit()
+        return {"ok": True, "id": plugin_id,
+                "status": registry.STATUS_UNINSTALLED}
     install_path = row.install_path
     registry.set_enabled(db, plugin_id, False)
     plugin_host.apply_state(plugin_id)
@@ -177,4 +190,58 @@ def uninstall_plugin(plugin_id: str, request: Request,
     _audit(db, admin, "plugin_uninstall", "plugin", None,
            {"plugin_id": plugin_id}, ip=_ip(request))
     db.commit()
-    return {"ok": True, "id": plugin_id}
+    return {"ok": True, "id": plugin_id,
+            "status": registry.STATUS_UNINSTALLED}
+
+
+@router.post("/{plugin_id}/reinstall")
+def reinstall_plugin(plugin_id: str, request: Request,
+                     admin: models.WebUser = Depends(get_current_admin),
+                     db: Session = Depends(get_db)):
+    """内置插件重装：墓碑转正（当前版本清单 + 出厂配置），热生效。"""
+    _get_row_or_404(db, plugin_id)
+    try:
+        row = registry.reinstall(db, plugin_id)
+    except registry.PluginStateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    plugin_host.apply_state(plugin_id)
+    _audit(db, admin, "plugin_reinstall", "plugin", None,
+           {"plugin_id": plugin_id, "version": row.version},
+           ip=_ip(request))
+    db.commit()
+    return _row_view(db, row, detail=True)
+
+
+@router.get("/{plugin_id}/purge-preview")
+def purge_preview(plugin_id: str,
+                  admin: models.WebUser = Depends(get_current_admin),
+                  db: Session = Depends(get_db)):
+    """卸载可选清理的预览：data_scope 内各表当前行数。"""
+    row = _get_row_or_404(db, plugin_id)
+    try:
+        tables = registry.purge_preview(db, plugin_id)
+    except registry.PluginStateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"plugin_id": plugin_id,
+            "data_scope": registry.data_scope_of(row),
+            "tables": tables, "total": sum(tables.values())}
+
+
+@router.post("/{plugin_id}/purge-data")
+def purge_data(plugin_id: str, request: Request,
+               payload: dict = Body(...),
+               admin: models.WebUser = Depends(get_current_admin),
+               db: Session = Depends(get_db)):
+    """受控清理业务数据：独立端点、独立审计；须传 confirm_id
+    与插件 id 一致（管理端输入复核），只删 data_scope 声明的表。"""
+    _get_row_or_404(db, plugin_id)
+    try:
+        deleted = registry.purge_data(
+            db, plugin_id,
+            confirm_id=str((payload or {}).get("confirm_id") or ""))
+    except registry.PluginStateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(db, admin, "plugin_purge_data", "plugin", None,
+           {"plugin_id": plugin_id, "tables": deleted}, ip=_ip(request))
+    db.commit()
+    return {"ok": True, "plugin_id": plugin_id, "tables": deleted}

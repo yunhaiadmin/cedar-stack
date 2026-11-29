@@ -74,7 +74,7 @@ def test_manifest_valid_and_core_api_range():
     assert m.id == "acme.demo"
     assert m.config_spec[0]["key"] == "api_key"
     assert core_api_compatible(">=1.0 <2.0")
-    assert core_api_compatible("==1.0")
+    assert core_api_compatible("==1.1")
     assert not core_api_compatible(">=2.0")
     assert not core_api_compatible("")
 

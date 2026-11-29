@@ -4,11 +4,17 @@
 热读口径与 integrations.store 一致：进程内短 TTL 快照 + 写时失效，
 跨进程靠 TTL 兜底收敛（最长 TTL 秒）。
 
-兼容口径（重要）：注册表里**没有行**的插件按「启用」处理——插件
-体系上线前，试点功能（TG 播报等）本来就在跑；宿主 bootstrap 会在
-进程启动时为内置插件补行，补行前/未跑宿主的进程（如纯测试）保持
-旧行为，不许因为没行就把存量功能关掉。显式禁用必须有一行
-status != enabled。
+兼容口径（重要）：注册表里**没有行**的插件，仅当 id 在内置清单
+内时按「启用」处理——插件体系上线前，试点功能（TG 播报等）本来
+就在跑；宿主 bootstrap 会在进程启动时为内置插件补行，补行前/未跑
+宿主的进程（如纯测试）保持旧行为，不许因为没行就把存量功能关掉。
+批 0 收口：无行且不在内置清单的 id（已删行的包插件、未知 id）一律
+按未启用——否则包插件删行卸载后，其他进程会按无行放行（design-4
+第四节）。显式禁用必须有一行 status != enabled。
+
+卸载口径（批 0）：内置插件卸载不删行，置墓碑状态 uninstalled
+（sync_builtin 不复活、跨进程不放行），重装走 reinstall 以当前
+版本清单 + 出厂配置回归；包插件维持删行口径。
 """
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ logger = logging.getLogger(__name__)
 STATUS_ENABLED = "enabled"
 STATUS_DISABLED = "disabled"
 STATUS_ERROR = "error"
+STATUS_UNINSTALLED = "uninstalled"
 
 SOURCE_BUILTIN = "builtin"
 SOURCE_UPLOAD = "upload"
@@ -78,13 +85,25 @@ def plugin_status(db: Optional[Session], plugin_id: str) -> Optional[str]:
             db.close()
 
 
+def _builtin_ids() -> frozenset:
+    try:
+        from backend.plugins.builtin import BUILTIN_MANIFESTS
+
+        return frozenset(e["manifest"]["id"] for e in BUILTIN_MANIFESTS)
+    except Exception:  # noqa: BLE001 — 清单读不到时按空集（无行全关）
+        return frozenset()
+
+
 def is_enabled(db: Optional[Session], plugin_id: str) -> bool:
-    """热路径启停判定：无行 = 启用（兼容口径，见模块头）；异常放行。"""
+    """热路径启停判定：有行看 status；无行仅内置清单 id 按启用
+    （兼容口径，见模块头），其余一律未启用；异常放行。"""
     try:
         status = plugin_status(db, plugin_id)
     except Exception:  # noqa: BLE001 — 判定失败不许把存量功能误关
         return True
-    return status is None or status == STATUS_ENABLED
+    if status is not None:
+        return status == STATUS_ENABLED
+    return plugin_id in _builtin_ids()
 
 
 # ---------------- 注册表 CRUD ----------------
@@ -130,6 +149,9 @@ def sync_builtin(db: Session, entries: list) -> int:
             db.add(row)
             created += 1
         else:
+            # 存量行只更新展示信息：启停状态与配置一律不动。墓碑行
+            # （status=uninstalled）同理——版本升级只刷新展示版本，
+            # 绝不自动装回，装回必须管理员显式 reinstall。
             row.name = manifest.get("name") or row.name
             row.version = manifest.get("version") or row.version
             row.runtime = manifest.get("runtime") or row.runtime
@@ -145,6 +167,8 @@ def set_enabled(db: Session, plugin_id: str, enabled: bool) -> models.PluginRegi
     row = get_row(db, plugin_id)
     if row is None:
         raise PluginStateError(f"插件未登记：{plugin_id}")
+    if row.status == STATUS_UNINSTALLED:
+        raise PluginStateError(f"插件已卸载，请先重新安装：{plugin_id}")
     if enabled:
         if row.source != SOURCE_BUILTIN:
             from backend.plugins import packages
@@ -281,3 +305,138 @@ def kv_purge(db: Session, plugin_id: str) -> int:
          .filter(models.PluginKV.plugin_id == plugin_id).delete())
     db.commit()
     return int(n or 0)
+
+
+# ---------------- 生命周期补全（批 0）：墓碑卸载 / 重装 / 数据清理 ----------------
+
+def mark_uninstalled(db: Session, plugin_id: str) -> models.PluginRegistry:
+    """内置插件卸载：置墓碑（不删行，防 sync_builtin 复活与无行
+    放行），清配置（config_json 置空）与插件 KV；业务数据不动。"""
+    row = get_row(db, plugin_id)
+    if row is None:
+        raise PluginStateError(f"插件未登记：{plugin_id}")
+    if row.source != SOURCE_BUILTIN:
+        raise PluginStateError("仅内置插件走墓碑卸载，包插件请走删行卸载")
+    row.status = STATUS_UNINSTALLED
+    row.config_json = "{}"
+    row.error_count = 0
+    row.last_error = None
+    db.commit()
+    invalidate_status_cache()
+    kv_purge(db, plugin_id)
+    return row
+
+
+def reinstall(db: Session, plugin_id: str) -> models.PluginRegistry:
+    """内置插件重装：墓碑行转正——以当前代码版本的内置清单重新
+    登记，状态按 default_enabled 落，配置保持空（= 出厂默认），
+    KV 已在卸载时清掉、不恢复。"""
+    row = get_row(db, plugin_id)
+    if row is None:
+        raise PluginStateError(f"插件未登记：{plugin_id}")
+    if row.source != SOURCE_BUILTIN:
+        raise PluginStateError("签名包插件请重新上传安装包重装")
+    if row.status != STATUS_UNINSTALLED:
+        raise PluginStateError(f"插件未处于已卸载状态：{plugin_id}")
+    from backend.plugins.builtin import BUILTIN_MANIFESTS
+
+    entry = next((e for e in BUILTIN_MANIFESTS
+                  if e["manifest"]["id"] == plugin_id), None)
+    if entry is None:
+        raise PluginStateError(f"内置清单里已无此插件，无法重装：{plugin_id}")
+    manifest = entry["manifest"]
+    row.name = manifest.get("name") or row.name
+    row.version = manifest.get("version") or row.version
+    row.runtime = manifest.get("runtime") or row.runtime
+    row.signature_status = SIGN_BUILTIN
+    row.manifest_json = json.dumps(manifest, ensure_ascii=False)
+    row.status = (STATUS_ENABLED if manifest.get("default_enabled", True)
+                  else STATUS_DISABLED)
+    row.config_json = "{}"
+    row.error_count = 0
+    row.last_error = None
+    row.install_path = None
+    db.commit()
+    invalidate_status_cache()
+    return row
+
+
+def data_scope_of(row: models.PluginRegistry) -> list:
+    """插件声明的业务数据表归属（卸载可选清理的白名单）。"""
+    scope = manifest_of(row).get("data_scope") or []
+    return [str(t) for t in scope if isinstance(t, str) and t]
+
+
+def _table_for(name: str):
+    from backend.database import Base
+
+    table = Base.metadata.tables.get(name)
+    if table is None:
+        try:  # emby 侧模型同 Base，未导入时补导入再查一次
+            import backend.emby_server.models  # noqa: F401
+            table = Base.metadata.tables.get(name)
+        except Exception:  # noqa: BLE001
+            table = None
+    return table
+
+
+def purge_preview(db: Session, plugin_id: str) -> dict:
+    """可选清理预览：data_scope 内各表当前行数（不删任何数据）。"""
+    row = get_row(db, plugin_id)
+    if row is None:
+        raise PluginStateError(f"插件未登记：{plugin_id}")
+    from sqlalchemy import func, select
+
+    out: dict[str, int] = {}
+    for name in data_scope_of(row):
+        table = _table_for(name)
+        if table is None:
+            raise PluginStateError(f"业务数据表不存在：{name}")
+        out[name] = int(
+            db.execute(select(func.count()).select_from(table)).scalar()
+            or 0)
+    return out
+
+
+def purge_data(db: Session, plugin_id: str, *,
+               confirm_id: str) -> dict:
+    """受控清理业务数据：只删 data_scope 声明内的表，须管理员输入
+    插件 id 复核；启用中的插件先禁用/卸载才许清。返回逐表删除行数。"""
+    row = get_row(db, plugin_id)
+    if row is None:
+        raise PluginStateError(f"插件未登记：{plugin_id}")
+    scope = data_scope_of(row)
+    if not scope:
+        raise PluginStateError("该插件未声明业务数据范围（data_scope）")
+    if row.status == STATUS_ENABLED:
+        raise PluginStateError("插件启用中，先禁用或卸载再清理业务数据")
+    if (confirm_id or "") != plugin_id:
+        raise PluginStateError("复核 id 不一致，已取消清理")
+    deleted: dict[str, int] = {}
+    for name in scope:
+        table = _table_for(name)
+        if table is None:
+            raise PluginStateError(f"业务数据表不存在：{name}")
+        result = db.execute(table.delete())
+        deleted[name] = int(result.rowcount or 0)
+    db.commit()
+    return deleted
+
+
+def pending_counts(db: Session, plugin_id: str) -> dict:
+    """插件待办计数（管理端禁用确认框展示，如未结工单数）：内置
+    模块可选实现 pending_counts(db) -> dict[str, int]；没有/失败
+    一律返回 {}，展示字段不许反噬主流程。"""
+    try:
+        from backend.plugins.builtin import BUILTIN_MODULES
+
+        loader = BUILTIN_MODULES.get(plugin_id)
+        if loader is None:
+            return {}
+        fn = getattr(loader(), "pending_counts", None)
+        if fn is None:
+            return {}
+        out = fn(db) or {}
+        return {str(k): int(v) for k, v in out.items()}
+    except Exception:  # noqa: BLE001
+        return {}
