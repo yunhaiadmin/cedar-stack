@@ -1588,6 +1588,26 @@ def webp_backfill_enabled() -> bool:
     return _env_flag("EMBY_IMAGE_WEBP_BACKFILL", False)
 
 
+def webp_backfill_in_janitor_enabled() -> bool:
+    """janitor 是否亲自跑存量转 WebP（``EMBY_IMAGE_WEBP_BACKFILL_IN_JANITOR``，默认开）。
+
+    与 ``EMBY_IMAGE_WEBP_BACKFILL`` 本身相互独立：关掉这一闸只停 janitor
+    的周期消化，总开关保持开（状态接口照常读、水位照常展示），管理后台
+    手动触发也不受影响——这是 Go 工人接管存量转换的切换前置（迁移第 3 步，
+    规格 workers-spec §6）。
+    """
+    return _env_flag("EMBY_IMAGE_WEBP_BACKFILL_IN_JANITOR", True)
+
+
+def thumb_backfill_in_janitor_enabled() -> bool:
+    """janitor 是否亲自跑缩略图补生成（``EMBY_THUMB_BACKFILL_IN_JANITOR``，默认开）。
+
+    与 WebP 的 janitor 闸相互独立：关掉只停 janitor 的缩略图补生成，
+    管理后台手动触发不受影响。
+    """
+    return _env_flag("EMBY_THUMB_BACKFILL_IN_JANITOR", True)
+
+
 def webp_backfill_status(db) -> dict:
     """渐进转换进度（管理后台展示用）"""
     from backend.integrations import store
