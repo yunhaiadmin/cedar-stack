@@ -79,7 +79,37 @@ def _start_enrich():
     return True  # 旧两处均无条件记 started
 
 
+def _env_flag(name: str) -> bool:
+    """调度闸 env 读法（默认开）：0/false/no/off 为关，其余（含未设）为开。"""
+    import os
+
+    return (os.getenv(name, "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def probe_worker_in_scheduler_enabled() -> bool:
+    """调度器是否拉起媒体信息探测 worker（PROBE_WORKER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 3 步切换闸：关＝本进程不再拉起 Python 常驻探测 worker
+    （队列改由 Go 工人消费）；总开关 PROBE_ONDEMAND_ENABLED 保持
+    开——它还管按需探测入队与状态口径，不随常驻工人切换一起关。
+    """
+    return _env_flag("PROBE_WORKER_IN_SCHEDULER")
+
+
+def variant_probe_in_scheduler_enabled() -> bool:
+    """调度器是否拉起变体可用性探活工人（VARIANT_PROBE_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 3 步切换闸：关＝本进程不再拉起 Python 探活工人；总开关
+    VARIANT_AVAILABILITY_PROBE_ENABLED 不动（Go 工人侧同名再查一层）。
+    """
+    return _env_flag("VARIANT_PROBE_IN_SCHEDULER")
+
+
 def _start_probe():
+    if not probe_worker_in_scheduler_enabled():
+        logger.info("媒体信息探测 worker 已被调度闸关闭"
+                    "（PROBE_WORKER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import probe_worker
     return probe_worker.start()
 
@@ -176,6 +206,10 @@ def _start_item_sort_projection(shutdown_event=None):
 
 
 def _start_variant_availability(shutdown_event=None):
+    if not variant_probe_in_scheduler_enabled():
+        logger.info("变体可用性探活工人已被调度闸关闭"
+                    "（VARIANT_PROBE_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import variant_availability
     return variant_availability.start_probe_worker(shutdown_event)
 
