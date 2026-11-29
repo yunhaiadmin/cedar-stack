@@ -1596,10 +1596,20 @@ function runSummary(r: EmbyScanRun): string {
 
 // ---- 按来源拆分（哪条来源扫到了什么）----
 
-/** 悬停明细：一条来源一行（读不到 / 0 个文件 / 文件数 + 增量） */
+/**
+ * 这条来源这一轮到底走没走：定向扫描只走命中前缀的来源，没走的在本轮
+ * 统计里是 files=0 / walk_ms=0 的零条目——那是「未扫」，不是「为空」。
+ * 真走过且一个文件都没有的，walk_ms 必 > 0（遍历本身要花时间）。
+ */
+function isUnscannedSource(s: EmbyScanSource): boolean {
+  return !s.error && s.kind !== 'unavailable' && !s.files && !(s.walk_ms && s.walk_ms > 0)
+}
+
+/** 悬停明细：一条来源一行（读不到 / 未扫 / 0 个文件 / 文件数 + 增量） */
 function sourcesDetail(list: EmbyScanSource[] | undefined): string {
   return (list || []).map((s) => {
     if (s.error) return `${s.label}：读取失败 —— ${s.error}`
+    if (isUnscannedSource(s)) return `${s.label}：本轮未扫`
     if (!s.files) return `${s.label}：0 个文件`
     const bits = [`${s.files} 个文件`, `新增 ${s.added}`, `更新 ${s.updated}`]
     if (s.probed) bits.push(`探测 ${s.probed}`)
@@ -1608,18 +1618,27 @@ function sourcesDetail(list: EmbyScanSource[] | undefined): string {
   }).join('\n')
 }
 
-/** 来源列：条数 + 有几条一条文件都没扫到 */
+/** 来源列：条数 + 有几条真为空 / 本轮未扫 */
 function sourcesLabel(list: EmbyScanSource[] | undefined): string {
   if (!list?.length) return '—'
+  const parts = [`${list.length} 条`]
   const empty = emptySourceCount(list)
-  return empty ? `${list.length} 条 · ${empty} 空` : `${list.length} 条`
+  if (empty) parts.push(`${empty} 空`)
+  const unscanned = unscannedSourceCount(list)
+  if (unscanned) parts.push(`${unscanned} 未扫`)
+  return parts.join(' · ')
 }
 
-/** 有没有「别的来源有文件、这条一条都没有」的来源（全空是整库为空，另当别论） */
+/** 有没有「别的来源有文件、这条一条都没有」的来源（全空是整库为空，另当别论）；本轮未扫的不算空 */
 function emptySourceCount(list: EmbyScanSource[] | undefined): number {
   const sources = list || []
   if (!sources.some((s) => s.files > 0)) return 0
-  return sources.filter((s) => !s.error && !s.files).length
+  return sources.filter((s) => !s.error && !s.files && !isUnscannedSource(s)).length
+}
+
+/** 本轮没走到的来源数（定向扫描的常态，不算问题） */
+function unscannedSourceCount(list: EmbyScanSource[] | undefined): number {
+  return (list || []).filter((s) => isUnscannedSource(s)).length
 }
 
 // ---- 扫描队列（v2.27.0）：排队中的、在跑的、刚跑完的 ----
@@ -1795,7 +1814,7 @@ function serviceFact(l: EmbyLibrary): { text: string; warn: boolean } {
   return { text: '面板扫描', warn: false }
 }
 
-/** 来源：几条路径 + 几个挂载，后面直接跟「读不到 / 为空」 */
+/** 来源：几条路径 + 几个挂载，后面直接跟「读不到 / 为空 / 未扫」 */
 function sourceFact(l: EmbyLibrary): { text: string; warn: boolean } {
   if (l.kind === 'dynamic') return { text: '动态库（规则生成）', warn: false }
   const total = (l.paths?.length || 0) + (l.mount_ids?.length || 0)
@@ -1803,9 +1822,11 @@ function sourceFact(l: EmbyLibrary): { text: string; warn: boolean } {
   const sources = l.last_scan?.sources || []
   const unavailable = sources.filter((s) => s.kind === 'unavailable').length
   const empty = emptySourceCount(sources)
+  const unscanned = unscannedSourceCount(sources)
   const parts = [`来源 ${total}`]
   if (unavailable) parts.push(`${unavailable} 条读不到`)
-  else if (empty) parts.push(`${empty} 条为空`)
+  if (empty) parts.push(`${empty} 条为空`)
+  if (unscanned) parts.push(`${unscanned} 条未扫`)
   return { text: parts.join(' · '), warn: unavailable > 0 || empty > 0 }
 }
 

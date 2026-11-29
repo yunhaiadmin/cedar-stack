@@ -1287,6 +1287,10 @@ export interface EmbyScanSource {
   scraped: number
   repaired: number
   unchanged: number
+  /** 遍历这条来源花的时间（毫秒）；0 = 这一轮根本没走这条来源（定向扫描只走一部分） */
+  walk_ms?: number
+  /** 遍历期间的目录列举次数 */
+  list_calls?: number
 }
 
 /** 一轮扫描的统计：最近一次与扫描流水共用同一份字段（后端 _scan_metrics） */
