@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from backend import models
 from backend.database import get_db
-from backend.emby_server import media_routes
+from backend.emby_server import go_readapi, media_routes
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,17 @@ def item_image_cached(
     无凭据兼容（2026-11-02，2026-11-11 扩围）：依赖换
     ``optional_emby_user``——无凭据返回 None 交实现按公开库口径判定
     （条目 Primary / Backdrop、库封面 Primary），带凭据无效仍 401。
+
+    Go readapi 灰度（迁移第 2 步后半段·下）：带凭据且命中灰度 →
+    Go 下发（条件请求/304 由 Go 按对拍口径自理，不再过本层
+    with_conditional_get）；匿名（user=None）不进灰度，见
+    go_readapi 模块头注。
     """
+    if user is not None:
+        _fwd = go_readapi.maybe_forward(request, user, db,
+                                        endpoint="item_image")
+        if _fwd is not None:
+            return _fwd
     return with_conditional_get(
         media_routes.item_image(item_id, image_type, request, db, user,
                                 maxWidth=maxWidth, maxHeight=maxHeight,
@@ -138,7 +148,15 @@ def item_image_index_cached(
     h: str | None = None,
     format: str | None = None,
 ):
-    """带序号的图片地址（/Images/Backdrop/0 等）：同样交给 media_routes 的实现（同步）"""
+    """带序号的图片地址（/Images/Backdrop/0 等）：同样交给 media_routes 的实现（同步）
+
+    Go readapi 灰度口径同 item_image_cached：带凭据命中 → Go 下发。
+    """
+    if user is not None:
+        _fwd = go_readapi.maybe_forward(request, user, db,
+                                        endpoint="item_image")
+        if _fwd is not None:
+            return _fwd
     return with_conditional_get(
         media_routes.item_image_index(item_id, image_type, index, request, db, user,
                                       maxWidth=maxWidth, maxHeight=maxHeight,

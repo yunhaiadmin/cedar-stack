@@ -576,7 +576,17 @@ def person_image(name: str, request: Request,
     先 ``image_store.localize`` 落本地（刮削时已在 IO 阶段预热，通常是一次
     ``isfile``），落不下来就 404，不代理、不抛 5xx。只允许 http(s)，且本地化
     下载本身走 PA-076 的逐跳出站守卫（scheme 校验本身不是 SSRF 防护）。
+
+    Go readapi 灰度（迁移第 2 步后半段·下）：命中 → Go 下发，未命中/回落
+    → 本地现行下发。转发时 Go 只认已落盘图（landed 只读命中）、不新增
+    localize 落盘，见 go_readapi 模块头注副作用清单第 7 项。
     """
+    from backend.emby_server import go_readapi as _go_readapi
+
+    _fwd = _go_readapi.maybe_forward(request, user, db,
+                                     endpoint="person_image")
+    if _fwd is not None:
+        return _fwd
     ew, eh = image_store.pick_dim(maxWidth, w), image_store.pick_dim(maxHeight, h)
     _accept = request.headers.get("accept") if request is not None else None
     img_fmt = "webp" if image_store.wants_webp(format, _accept) else "jpg"
