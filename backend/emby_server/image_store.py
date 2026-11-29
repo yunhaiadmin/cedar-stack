@@ -29,6 +29,13 @@
 ``EMBY_IMAGE_GRACE_SECONDS`` 新增文件保护期，默认 3600 秒（刚落盘、还没写库的文件不被清理）
 ``EMBY_IMAGE_TIMEOUT``    单张图下载超时（秒），默认 15
 ``EMBY_IMAGE_RETRIES``    预热下载的重试次数（默认 2，共 3 次尝试），0.5s 起指数退避加抖动
+``EMBY_IMAGE_WEBP``       新落盘图片转存 WebP（默认**开启**）：``localize`` 下载
+                          成功后先转 WebP 再落盘，转不动（已是 WebP / GIF 动图 /
+                          坏图 / 转后不更小）回退存原格式，绝不丢图；``0`` 关闭
+``EMBY_IMAGE_WEBP_QUALITY`` WebP 质量（默认 85，钳制 1..100）
+``EMBY_IMAGE_WEBP_BACKFILL`` 存量图片渐进转 WebP 钩子（默认**关闭**）：维护周期
+                          按条目 id 水位分批把已落盘的海报/背景改写为 WebP
+``EMBY_IMAGE_WEBP_BACKFILL_BATCH`` 渐进转换每批条目上限（默认 100）
 ======================  ==========================================================
 """
 from __future__ import annotations
@@ -98,10 +105,14 @@ import pyvips
 def handle(req):
     thumb = pyvips.Image.thumbnail(req["src"], req["box_w"], height=req["box_h"],
                                    size="down", crop="none", no_rotate=True)
-    if thumb.hasalpha():
-        thumb = thumb.extract_band(0, n=3)  # 只丢通道不做合成，对齐 Pillow convert("RGB")
-    thumb.write_to_file(req["tmp"], Q=req["q"], optimize_coding=True,
-                        interlace=True, strip=True)
+    if req.get("fmt") == "webp":
+        # WebP 保留 alpha（海报透明底不能丢）；只传 WebP 编码器认的选项
+        thumb.write_to_file(req["tmp"], Q=req["q"], strip=True)
+    else:
+        if thumb.hasalpha():
+            thumb = thumb.extract_band(0, n=3)  # 只丢通道不做合成，对齐 Pillow convert("RGB")
+        thumb.write_to_file(req["tmp"], Q=req["q"], optimize_coding=True,
+                            interlace=True, strip=True)
     return {"ok": True}
 
 def main():
@@ -213,8 +224,10 @@ def thumb_widths() -> list[int]:
 
 
 def thumb_variant_path(path: str, max_width: int | None = None,
-                       max_height: int | None = None) -> str:
-    """缩略图的文件路径（内容寻址：原图 digest + 尺寸，后缀统一 .jpg）
+                       max_height: int | None = None,
+                       fmt: str = "jpg") -> str:
+    """缩略图的文件路径（内容寻址：原图 digest + 尺寸，后缀按格式：
+    默认 .jpg，fmt="webp" 时 .webp——两种变体同名不同后缀、互不覆盖）
 
     - 原图在我们自己的图片缓存里（``local_path`` 落下的 ``<sha1>.jpg``）：文件名本身
       就是内容寻址的 digest，直接沿用；
@@ -238,7 +251,8 @@ def thumb_variant_path(path: str, max_width: int | None = None,
         tag += f"_w{max_width}"
     if max_height:
         tag += f"_h{max_height}"
-    return os.path.join(image_dir(), digest + tag + ".jpg")
+    ext = ".webp" if fmt == "webp" else ".jpg"
+    return os.path.join(image_dir(), digest + tag + ext)
 
 
 def _clamp_dim(value) -> int | None:
@@ -288,22 +302,24 @@ def _probe_dims(path: str):
     return None
 
 
-def _thumb_vips(path: str, target: str, box_w: int, box_h: int) -> str:
+def _thumb_vips(path: str, target: str, box_w: int, box_h: int,
+                fmt: str = "jpg") -> str:
     """libvips 路径：发给常驻 worker 子进程做（本进程不加载 libvips，见上）。
 
     行为对齐点（与现行 Pillow 路径一致）：
     - 只缩小不放大：size="down"；
     - 去 alpha 只丢通道不做合成（对齐 Pillow convert("RGB") 的丢弃语义）；
+      WebP 例外：格式本身支持 alpha，保留不丢；
     - no_rotate=True：现行 Pillow 路径不做 EXIF 旋转，vips 默认会自动转，
       这里显式关掉以保持输出一致（差异与取舍见 PR 描述）；
     - JPEG 质量=_THUMB_QUALITY、optimize_coding/interlace 对齐
       Pillow 的 optimize/progressive、strip=True 对齐 Pillow 不写 EXIF。
     worker 失败/超时一律抛异常，由调用方回退 Pillow。
     """
-    # 临时文件带 .jpg 后缀：vips 按扩展名选编码器；换名后与现行命名一致
-    tmp = f"{target}.part{os.getpid()}.jpg"
+    # 临时文件带格式后缀：vips 按扩展名选编码器；换名后与现行命名一致
+    tmp = f"{target}.part{os.getpid()}.{fmt}"
     resp = _vips_call({"src": path, "tmp": tmp, "box_w": box_w, "box_h": box_h,
-                       "q": _THUMB_QUALITY})
+                       "q": _THUMB_QUALITY, "fmt": fmt})
     if not resp.get("ok"):
         raise RuntimeError(f"vips worker 失败: {resp.get('error')}")
     if not os.path.isfile(tmp):
@@ -325,10 +341,25 @@ def _vips_shutdown():
 atexit.register(_vips_shutdown)
 
 
-def _thumb_pillow(path: str, target: str, box_w: int, box_h: int) -> str:
-    """Pillow 路径（现状行为，原样保留作兜底）"""
+def _thumb_pillow(path: str, target: str, box_w: int, box_h: int,
+                  fmt: str = "jpg") -> str:
+    """Pillow 路径（现状行为，原样保留作兜底）
+
+    fmt="webp" 时存 WebP 并保留 alpha 通道（转 JPEG 必须丢 alpha，
+    WebP 不必）；其余行为（只缩不放、质量口径）与 JPEG 路径一致。
+    """
     with _PILImage.open(path) as img:
         img.load()
+        if fmt == "webp":
+            if img.mode == "P":
+                img = img.convert(
+                    "RGBA" if "transparency" in img.info else "RGB")
+            elif img.mode not in ("RGB", "RGBA", "L", "LA"):
+                img = img.convert("RGB")
+            img.thumbnail((box_w, box_h), _PILImage.LANCZOS)
+            tmp = f"{target}.part{os.getpid()}"
+            img.save(tmp, "WEBP", quality=_THUMB_QUALITY, method=4)
+            return tmp
         if img.mode in ("RGBA", "LA", "PA", "P"):
             img = img.convert("RGB")
         img.thumbnail((box_w, box_h), _PILImage.LANCZOS)
@@ -338,8 +369,36 @@ def _thumb_pillow(path: str, target: str, box_w: int, box_h: int) -> str:
     return tmp
 
 
-def resized_variant(path: str, max_width=None, max_height=None) -> str:
+def _gen_thumb_once(path: str, target: str, box_w: int, box_h: int,
+                    fmt: str) -> str:
+    """单种格式的一次生成：vips 优先，单张失败换另一条引擎重试一次；
+    两种引擎都失败抛异常，交给调用方决定回退口径。"""
+    engine = "vips" if vips_available() else "pillow"
+    try:
+        if engine == "vips":
+            return _thumb_vips(path, target, box_w, box_h, fmt)
+        return _thumb_pillow(path, target, box_w, box_h, fmt)
+    except Exception as exc:  # noqa: BLE001 — 单张引擎失败，换引擎重试
+        logger.info("缩略图%s引擎失败，换引擎重试 %s: %s", engine, path, exc)
+        if engine == "vips" and _PIL_OK:
+            return _thumb_pillow(path, target, box_w, box_h, fmt)
+        if engine == "pillow" and vips_available():
+            return _thumb_vips(path, target, box_w, box_h, fmt)
+        raise
+
+
+def _norm_image_fmt(fmt) -> str:
+    """缩略图输出格式归一：只有 webp 是 JPEG 之外的合法值，其余一律 jpg"""
+    return "webp" if str(fmt or "").strip().lower() == "webp" else "jpg"
+
+
+def resized_variant(path: str, max_width=None, max_height=None,
+                    fmt: str = "jpg") -> str:
     """按需生成等比缩放版本，返回缩略图路径；不需要/失败返回空串（调用方用原图）
+
+    - fmt="webp"：客户端协商出 WebP 时用（见 ``wants_webp``）；WebP 编码
+      整体不可用时回退同尺寸 JPEG 变体，不退回原图。默认 jpg，行为与
+      历史一致，老链接、老客户端一字不变。
 
     - 只缩小不放大：原图本来就小就直接返回 ""（省一次转码）；
     - 超大原图（默认 >25MP）直接拒绝：Pillow 解码要吃掉几百 MB 内存；
@@ -357,6 +416,7 @@ def resized_variant(path: str, max_width=None, max_height=None) -> str:
     """
     if not (_PIL_OK or vips_available()):
         return ""
+    fmt = _norm_image_fmt(fmt)
     # 宽度吸附到已配置档位：变体文件总数因此有上界，否则按需生成的文件
     # 会被 prune 当成"被引用的缩略图"永久保护，既不受容量上限约束也永不清理
     width = _snap_to_configured_width(max_width) if max_width else None
@@ -365,7 +425,7 @@ def resized_variant(path: str, max_width=None, max_height=None) -> str:
         return ""
     if not path or not os.path.isfile(path):
         return ""
-    target = thumb_variant_path(path, width, height)
+    target = thumb_variant_path(path, width, height, fmt)
     if os.path.isfile(target) and os.path.getsize(target) > 0:
         return target
     with _LOCKS_LOCK:
@@ -397,21 +457,21 @@ def resized_variant(path: str, max_width=None, max_height=None) -> str:
                     return ""  # 已经够小，不用转
                 os.makedirs(image_dir(), exist_ok=True)
                 # 引擎调度：vips 优先；单张失败换另一条引擎重试一次
-                engine = "vips" if vips_available() else "pillow"
                 try:
-                    if engine == "vips":
-                        tmp = _thumb_vips(path, target, box_w, box_h)
-                    else:
-                        tmp = _thumb_pillow(path, target, box_w, box_h)
-                except Exception as exc:  # noqa: BLE001 — 单张引擎失败，换引擎重试
-                    logger.info("缩略图%s引擎失败，换引擎重试 %s: %s",
-                                engine, path, exc)
-                    if engine == "vips" and _PIL_OK:
-                        tmp = _thumb_pillow(path, target, box_w, box_h)
-                    elif engine == "pillow" and vips_available():
-                        tmp = _thumb_vips(path, target, box_w, box_h)
-                    else:
+                    tmp = _gen_thumb_once(path, target, box_w, box_h, fmt)
+                except Exception:
+                    if fmt != "webp":
                         raise
+                    # WebP 编码整体不可用（运行时缺编码器等）：回退同尺寸
+                    # JPEG 变体——那正是没协商 WebP 时客户端会拿到的图，
+                    # 绝不因 WebP 失败退回发原图大图
+                    logger.info("缩略图 WebP 生成失败，回退 JPEG %s", path)
+                    jpg_target = thumb_variant_path(path, width, height, "jpg")
+                    if (os.path.isfile(jpg_target)
+                            and os.path.getsize(jpg_target) > 0):
+                        return jpg_target
+                    tmp = _gen_thumb_once(path, jpg_target, box_w, box_h, "jpg")
+                    target = jpg_target
                 with open(tmp, "rb") as fh:
                     os.fsync(fh.fileno())
                 os.replace(tmp, target)
@@ -433,18 +493,21 @@ def resized_variant(path: str, max_width=None, max_height=None) -> str:
             _LOCKS.pop(target, None)
 
 
-def shrink_image_bytes(data: bytes, max_width) -> Optional[bytes]:
-    """把内存中的图片字节按宽度封顶缩小，返回新 JPEG 字节；不需缩 / 处理
+def shrink_image_bytes(data: bytes, max_width,
+                       fmt: str = "jpg") -> Optional[bytes]:
+    """把内存中的图片字节按宽度封顶缩小，返回新字节；不需缩 / 处理
     失败返回 None（调用方发原始字节）。
 
     F5-D-lite 的代理腿落点：远程图未落盘时取图走代理回源、字节不过盘，
     文件版 ``resized_variant`` 用不上——这里用同一套 Pillow 引擎与质量
-    口径在内存里等比缩小（只缩不放、转 JPEG、丢 alpha 通道），语义与
-    ``_thumb_pillow`` 对齐，不新造缩放体系。
+    口径在内存里等比缩小（只缩不放、丢 alpha 通道），语义与
+    ``_thumb_pillow`` 对齐，不新造缩放体系。fmt="webp" 时输出 WebP
+    并保留 alpha，其余同 JPEG 路径。
     """
     width = _clamp_dim(max_width)
     if not width or not data or not _PIL_OK:
         return None
+    fmt = _norm_image_fmt(fmt)
     try:
         import io
 
@@ -452,6 +515,16 @@ def shrink_image_bytes(data: bytes, max_width) -> Optional[bytes]:
             if img.size[0] <= width:
                 return None
             img.load()
+            if fmt == "webp":
+                if img.mode == "P":
+                    img = img.convert(
+                        "RGBA" if "transparency" in img.info else "RGB")
+                elif img.mode not in ("RGB", "RGBA", "L", "LA"):
+                    img = img.convert("RGB")
+                img.thumbnail((width, 10 ** 7), _PILImage.LANCZOS)
+                out = io.BytesIO()
+                img.save(out, "WEBP", quality=_THUMB_QUALITY, method=4)
+                return out.getvalue()
             if img.mode in ("RGBA", "LA", "PA", "P"):
                 img = img.convert("RGB")
             img.thumbnail((width, 10 ** 7), _PILImage.LANCZOS)
@@ -461,6 +534,89 @@ def shrink_image_bytes(data: bytes, max_width) -> Optional[bytes]:
             return out.getvalue()
     except Exception:  # noqa: BLE001 — 缩图失败只是没封顶，原图照发
         return None
+
+
+# ---------- WebP 化（NovaEmby 借鉴 6：图片按需缩小 + WebP） ----------
+# 落盘与下发各补一头：
+# - 落盘：localize 新下载的图先转 WebP 再存（转不动回退原格式）；
+# - 下发：缩略图默认仍出 JPEG，客户端协商（format=webp 参数 /
+#   Accept: image/webp）才出 WebP 变体，编码整体不可用时回退 JPEG；
+# - 存量：backfill_webp 渐进转换钩子（默认关），不搞一次性大迁移。
+
+def webp_enabled() -> bool:
+    """新落盘图片是否转存 WebP（``EMBY_IMAGE_WEBP``，默认开）
+
+    关掉只影响新落盘：已存的 .webp 照常被 ``existing_local_path``
+    认出、照常下发，不需要回迁。
+    """
+    return _env_flag("EMBY_IMAGE_WEBP", True)
+
+
+def webp_quality() -> int:
+    """WebP 落盘质量（``EMBY_IMAGE_WEBP_QUALITY``，默认 85，钳制 1..100）
+
+    85 是「看不出差别」的常用甜点：照片类海报通常比高质量 JPEG
+    小一半以上。缩略图沿用 _THUMB_QUALITY，不走这个值。
+    """
+    return env_int("EMBY_IMAGE_WEBP_QUALITY", 85, 1, 100)
+
+
+def to_webp_bytes(data: bytes) -> Optional[bytes]:
+    """把一份图片字节转成 WebP；不该转 / 转不动 / 转后不更小返回 None
+
+    不转的：已是 WebP、GIF 与其它动图（转静态 WebP 会丢动画）、
+    Pillow 读不出的坏字节。调用方拿到 None 就存原始字节——格式是
+    优化，图在才是正经事。带 alpha 的图保留 alpha。
+    """
+    if not data or not _PIL_OK:
+        return None
+    try:
+        import io
+
+        with _PILImage.open(io.BytesIO(data)) as img:
+            if img.format in ("WEBP", "GIF") or getattr(
+                    img, "is_animated", False):
+                return None
+            img.load()
+            if img.mode in ("RGBA", "LA", "PA") or (
+                    img.mode == "P" and "transparency" in img.info):
+                img = img.convert("RGBA")
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+            out = io.BytesIO()
+            img.save(out, "WEBP", quality=webp_quality(), method=4)
+        payload = out.getvalue()
+    except Exception:  # noqa: BLE001 — 转不动就当无事发生，调用方存原图
+        return None
+    if not payload or len(payload) >= len(data):
+        return None
+    return payload
+
+
+def _webp_sibling(path: str) -> str:
+    """同目录、同名、换 .webp 后缀的路径（任意图片路径通用）"""
+    return os.path.splitext(path)[0] + ".webp"
+
+
+def webp_local_path(url: str) -> str:
+    """远程图转存 WebP 时的本地路径（与 local_path 同 digest、.webp 后缀）"""
+    return _webp_sibling(local_path(url))
+
+
+def wants_webp(format_param, accept: Optional[str]) -> bool:
+    """客户端是否协商要 WebP：显式 format 参数优先，其次 Accept 头
+
+    format 给了就以它为准（format=jpg 表示明确不要）；没给才看
+    Accept 里有没有 image/webp 这一项（*/* 与 image/* 不算——
+    那是「什么都行」，维持默认 JPEG 不惊动老客户端）。
+    """
+    if format_param:
+        return str(format_param).strip().lower() == "webp"
+    if not accept:
+        return False
+    tokens = {t.split(";", 1)[0].strip().lower()
+              for t in str(accept).split(",")}
+    return "image/webp" in tokens
 
 
 # ---------- 后台预热队列 ----------
@@ -693,8 +849,14 @@ def legacy_local_path(url: str) -> str:
 
 
 def existing_local_path(url: str) -> str:
-    """这张图已经落盘的位置（分片优先、平铺存量兜底）；没落盘返回空串。"""
-    for candidate in (local_path(url), legacy_local_path(url)):
+    """这张图已经落盘的位置（分片优先、平铺存量兜底）；没落盘返回空串。
+
+    WebP 落盘后同一张图的本体在 .webp 路径上：原格式与 WebP 两种
+    命名都要认（存量 .jpg 与新存 .webp 长期并存，不做一次性搬迁）。
+    """
+    for candidate in (local_path(url), webp_local_path(url),
+                      legacy_local_path(url),
+                      _webp_sibling(legacy_local_path(url))):
         if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
             return candidate
     return ""
@@ -869,17 +1031,26 @@ def localize(url: Optional[str], allow_download: bool = True,
             if not content:
                 _STATS["failed"] += 1
                 return ""
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = f"{path}.part{os.getpid()}"
+            # 落盘格式：先试转 WebP（EMBY_IMAGE_WEBP，默认开），转不动
+            # 就存原始字节——图在就行，格式是优化不是门槛
+            data, target = content, path
+            if webp_enabled():
+                converted = to_webp_bytes(content)
+                if converted is not None:
+                    data, target = converted, _webp_sibling(path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            tmp = f"{target}.part{os.getpid()}"
             with open(tmp, "wb") as fh:
-                fh.write(content)
+                fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, path)
+            os.replace(tmp, target)
             _STATS["downloaded"] += 1
+            if target != path:
+                _STATS["webp"] = _STATS.get("webp", 0) + 1
             # 原图落盘后，后台预热各档缩略图（不阻塞调用方，失败静默）
-            enqueue_thumb_warm(path)
-            return path
+            enqueue_thumb_warm(target)
+            return target
         except Exception as exc:  # noqa: BLE001 — 落盘失败同样只是“没本地化”
             logger.warning("图片本地化写盘失败 %s: %s", url, exc)
             _STATS["failed"] += 1
@@ -950,6 +1121,9 @@ def _absorb_people_rows(rows, found: set) -> None:
     for _id, image_url in rows:
         if image_url and image_url.lower().startswith(("http://", "https://")):
             found.add(os.path.basename(local_path(image_url)))
+            # 转存 WebP 后本体是 .webp 名：两个名都进保护集，
+            # 否则 prune 会把在用的头像当孤儿删掉
+            found.add(os.path.basename(webp_local_path(image_url)))
 
 
 def _scan_referenced_basenames(db, item_cap: int, people_cap: int):
@@ -1394,6 +1568,163 @@ def backfill_thumbnails(db, batch_size: int = _BACKFILL_BATCH,
                 break
         store.write_values(db, {_BACKFILL_KEY: str(last_id)},
                            {_BACKFILL_KEY: "缩略图补生成水位（条目 id）"})
+        db.commit()
+    result["last_id"] = last_id
+    return result
+
+
+# ---------- 存量图片渐进转 WebP ----------
+# 与缩略图补生成同一套水位机制：按条目 id 增量推进、断点续跑、每批
+# 有条数与时间双上限、条目间小睡让路。默认关（EMBY_IMAGE_WEBP_BACKFILL），
+# 管理员显式打开后由维护周期逐批消化存量；转换只改条目记录里的
+# poster/backdrop 路径，旧文件不删——它不再被引用后由 prune 按引用集
+# 回收，避免转换与出图并发时出现「路径已改、文件先没了」的窗口。
+_WEBP_BACKFILL_KEY = "webp_backfill_last_id"
+_WEBP_BACKFILL_SLEEP = 0.05
+
+
+def webp_backfill_enabled() -> bool:
+    """存量渐进转 WebP 开关（``EMBY_IMAGE_WEBP_BACKFILL``，默认关）"""
+    return _env_flag("EMBY_IMAGE_WEBP_BACKFILL", False)
+
+
+def webp_backfill_status(db) -> dict:
+    """渐进转换进度（管理后台展示用）"""
+    from backend.integrations import store
+
+    vals = store.read_values(db, [_WEBP_BACKFILL_KEY],
+                             {_WEBP_BACKFILL_KEY: "0"})
+    try:
+        last_id = int(vals[_WEBP_BACKFILL_KEY] or 0)
+    except ValueError:
+        last_id = 0
+    return {"last_id": last_id, "enabled": webp_backfill_enabled(),
+            "pil": _PIL_OK, "quality": webp_quality()}
+
+
+def _convert_file_to_webp(path: str):
+    """把一张已落盘的图转出同目录 .webp 孪生文件
+
+    返回新路径；不该转/转不动返回空串；转码名额被占满返回 None
+    （调用方应停批，下轮从水位续跑，不要把这条永久跳过）。
+    已有孪生文件直接复用（幂等）。
+    """
+    if not path or path.lower().endswith(".webp") or not _PIL_OK:
+        return ""
+    target = _webp_sibling(path)
+    if os.path.isfile(target) and os.path.getsize(target) > 0:
+        return target
+    if not _GEN_SEMAPHORE.acquire(blocking=False):
+        _STATS["throttled"] = _STATS.get("throttled", 0) + 1
+        return None
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        converted = to_webp_bytes(data)
+        if converted is None:
+            return ""
+        tmp = f"{target}.part{os.getpid()}"
+        with open(tmp, "wb") as fh:
+            fh.write(converted)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+        return target
+    except Exception as exc:  # noqa: BLE001 — 单张转不动不挡整批
+        logger.info("存量图片转 WebP 失败 %s: %s", path, exc)
+        return ""
+    finally:
+        _GEN_SEMAPHORE.release()
+
+
+def backfill_webp(db, batch_size: int = None,
+                  max_seconds: float = _BACKFILL_MAX_SECONDS) -> dict:
+    """存量海报/背景渐进转 WebP（幂等、可重入、默认关）
+
+    - 开关关（``EMBY_IMAGE_WEBP_BACKFILL``，默认）直接返回空结果；
+    - 从 SystemConfig 水位继续，每批最多 batch_size 条（缺省读
+      ``EMBY_IMAGE_WEBP_BACKFILL_BATCH``，默认 100）/ max_seconds 秒，
+      条目间小睡给前台让路；
+    - 一张图被多个条目共用（内容寻址）时，一次转换把引用它的
+      poster/backdrop 行全部改写到 .webp；
+    - 旧文件保留在原地：改写后它不再被引用，prune 会按引用集回收；
+    - 人物头像不走本钩子：它们在库里存的是远程 URL、落盘路径靠
+      local_path 现算，新图已由 localize 的转存覆盖，存量头像的
+      本地文件在下次按需 localize 命中时自然换成 WebP 口径。
+    """
+    from sqlalchemy import select, update
+
+    from backend.emby_server import models as em
+    from backend.integrations import store
+
+    result = {"processed": 0, "converted": 0, "skipped": 0, "last_id": 0,
+              "done": False}
+    if not enabled() or not webp_backfill_enabled() or not _PIL_OK:
+        return result
+    vals = store.read_values(db, [_WEBP_BACKFILL_KEY],
+                             {_WEBP_BACKFILL_KEY: "0"})
+    try:
+        last_id = int(vals[_WEBP_BACKFILL_KEY] or 0)
+    except ValueError:
+        last_id = 0
+    if batch_size is None:
+        batch_size = env_int("EMBY_IMAGE_WEBP_BACKFILL_BATCH", 100, 1)
+    batch = max(1, min(int(batch_size), 2000))
+    deadline = time.time() + max(1.0, max_seconds)
+    result["last_id"] = last_id
+    while result["processed"] < batch and time.time() < deadline:
+        rows = db.execute(
+            select(em.MediaItem.id, em.MediaItem.poster_path,
+                   em.MediaItem.backdrop_path)
+            .where(em.MediaItem.id > last_id)
+            .order_by(em.MediaItem.id)
+            .limit(500)
+        ).all()
+        if not rows:
+            result["done"] = True
+            break
+        for _id, poster, backdrop in rows:
+            made = False
+            busy = False
+            for path in (poster, backdrop):
+                if not path or not is_cached_path(path):
+                    continue
+                if not os.path.isfile(path):
+                    continue
+                new_path = _convert_file_to_webp(path)
+                if new_path is None:
+                    busy = True
+                    break
+                if new_path:
+                    db.execute(
+                        update(em.MediaItem)
+                        .where(em.MediaItem.poster_path == path)
+                        .values(poster_path=new_path))
+                    db.execute(
+                        update(em.MediaItem)
+                        .where(em.MediaItem.backdrop_path == path)
+                        .values(backdrop_path=new_path))
+                    made = True
+            if busy:
+                # 名额被前台占满：水位停在上一条，下轮续跑，不跳过本条
+                store.write_values(
+                    db, {_WEBP_BACKFILL_KEY: str(last_id)},
+                    {_WEBP_BACKFILL_KEY: "存量图片转 WebP 水位（条目 id）"})
+                db.commit()
+                result["last_id"] = last_id
+                return result
+            last_id = _id
+            result["processed"] += 1
+            if made:
+                result["converted"] += 1
+            else:
+                result["skipped"] += 1
+            time.sleep(_WEBP_BACKFILL_SLEEP)
+            if result["processed"] >= batch or time.time() >= deadline:
+                break
+        store.write_values(
+            db, {_WEBP_BACKFILL_KEY: str(last_id)},
+            {_WEBP_BACKFILL_KEY: "存量图片转 WebP 水位（条目 id）"})
         db.commit()
     result["last_id"] = last_id
     return result

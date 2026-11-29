@@ -99,16 +99,18 @@ def download_item(item_id: str, request: Request,
     return FileResponse(target.value, filename=os.path.basename(target.value))
 
 
-def _sized_image(src: str, max_width=None, max_height=None) -> str:
+def _sized_image(src: str, max_width=None, max_height=None,
+                 fmt: str = "jpg") -> str:
     """按客户端要的尺寸发图：有现成/能生成的缩略图就发小图，否则发原图
 
     maxWidth/maxHeight 是标准 Emby 查询参数（前端海报墙发 maxWidth=320，
     详情页背景发 maxWidth=1280）；w/h 是同义别名（?w=300），标准参数优先。
-    只缩小不放大，失败静默回原图。
+    只缩小不放大，失败静默回原图。fmt 是协商出的输出格式（默认 jpg），
+    只影响缩略图变体的格式，原图回退不受影响。
     """
     if (max_width or max_height) and src and os.path.isfile(src):
         thumb = image_store.resized_variant(src, max_width=max_width,
-                                            max_height=max_height)
+                                            max_height=max_height, fmt=fmt)
         if thumb:
             return thumb
     return src
@@ -135,21 +137,27 @@ def serve_thumbnail(path: str) -> Response:
         except OSError:
             raise HTTPException(status_code=404, detail="Image not found")
         image_store.thumb_mem_put(name, data)
+    # 缩略图格式随文件本身：默认 JPEG，协商出 WebP 时是 .webp 变体；
+    # 同一 URL 的表示随 Accept 变，带上 Vary 让缓存别串味
+    media_type = ("image/webp" if name.lower().endswith(".webp")
+                  else "image/jpeg")
     return Response(
         content=data,
-        media_type="image/jpeg",  # 缩略图统一转 JPEG（见 resized_variant）
+        media_type=media_type,
         headers={
             "ETag": f'"{int(st.st_mtime)}-{st.st_size}"',
             "Last-Modified": formatdate(st.st_mtime, usegmt=True),
             # PA-036：图片端点已鉴权，缩略图是受限内容，不许共享缓存复用
             "Cache-Control": "private, max-age=86400",
+            "Vary": "Accept",
         },
     )
 
 
-def _serve_sized(src: str, max_width=None, max_height=None):
+def _serve_sized(src: str, max_width=None, max_height=None,
+                 fmt: str = "jpg"):
     """尺寸感知的图片下发：缩略图走内存缓存，原图走 FileResponse"""
-    sized = _sized_image(src, max_width, max_height)
+    sized = _sized_image(src, max_width, max_height, fmt)
     if sized and image_store.is_thumb_variant(sized):
         return serve_thumbnail(sized)
     return serve_image(src)
@@ -297,7 +305,8 @@ def item_image(item_id: str, image_type: str, request: Request,
                db: Session = Depends(get_db),
                user: models.WebUser = Depends(optional_emby_user),
                maxWidth: str | None = None, maxHeight: str | None = None,
-               w: str | None = None, h: str | None = None):
+               w: str | None = None, h: str | None = None,
+               format: str | None = None):
     """条目图片（对外入口）：实现见 ``_item_image_impl``，本层只叠
     2026-11-23 的 F5 收口（C＋D-lite）：
 
@@ -313,7 +322,7 @@ def item_image(item_id: str, image_type: str, request: Request,
     try:
         resp = _item_image_impl(item_id, image_type, request, db, user,
                                 maxWidth=maxWidth, maxHeight=maxHeight,
-                                w=w, h=h)
+                                w=w, h=h, format=format)
     except HTTPException as exc:
         if user is None and exc.status_code != 429:
             raise HTTPException(status_code=_ANON_FAILURE_STATUS,
@@ -326,7 +335,8 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
                      db: Session, user,
                      maxWidth: str | None = None,
                      maxHeight: str | None = None,
-                     w: str | None = None, h: str | None = None):
+                     w: str | None = None, h: str | None = None,
+                     format: str | None = None):
     """条目图片
 
     PA-036（2026-11-02 口径翻转，用户亲点字面修法）：本端点历史上公开
@@ -365,6 +375,10 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
     """
     # 按场景精确尺寸：海报墙 320/160、详情页 480、背景 1280，各调各的，不一刀切
     ew, eh = image_store.pick_dim(maxWidth, w), image_store.pick_dim(maxHeight, h)
+    # 图片格式协商：format=webp 参数优先、其次 Accept 头（口径见
+    # image_store.wants_webp）；默认 jpg，老客户端行为一字不变
+    _accept = request.headers.get("accept") if request is not None else None
+    img_fmt = "webp" if image_store.wants_webp(format, _accept) else "jpg"
     if user is None:
         # F5-D-lite：无凭据出图封顶——在这里钳 ew，本地下发腿与远程
         # 代理腿共用同一个封顶后的尺寸口径；带凭据不钳。
@@ -397,7 +411,7 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
             abs_path = cover_rel if _os.path.isabs(cover_rel) else _os.path.abspath(
                 _os.path.join(image_store.image_dir(), cover_rel))
             if abs_path and _os.path.isfile(abs_path):
-                return _serve_sized(abs_path, ew, eh)
+                return _serve_sized(abs_path, ew, eh, img_fmt)
             raise HTTPException(status_code=404, detail="Image not found")
         from backend.emby_server import library_covers as _lc
 
@@ -443,7 +457,7 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
                 if user is None:
                     raise HTTPException(status_code=401,
                                         detail="Invalid access token")
-                return _serve_person_image(person.name, db, ew, eh)
+                return _serve_person_image(person.name, db, ew, eh, img_fmt)
         # WS5：#1092 的虚拟季（vseason-<剧 db id>-<季号>）没有独立行，
         # guid 查不到。显示口径上回退到父剧的图片链（只影响显示、不写库），
         # 避免客户端整季灰色占位。查不到父剧时照旧 404。
@@ -481,10 +495,10 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
             # 写侧关态契约归 localize / landed_path 分工，见 image_store）
             cached = image_store.landed_path(src)
             if cached:
-                return _serve_sized(cached, ew, eh)
+                return _serve_sized(cached, ew, eh, img_fmt)
         if cached:
             _remember_local_image(db, item, kind, cached)
-            return _serve_sized(cached, ew, eh)
+            return _serve_sized(cached, ew, eh, img_fmt)
         # 仅允许代理 http(s) 远程图片。注意：scheme 校验本身不是 SSRF 防护，
         # 真正的私网/回环拦截在 _proxy_remote_image 的逐跳 verify_outbound_url。
         # 共享客户端复用连接：海报墙穿透时不用每次建连
@@ -509,9 +523,11 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
         if user is None:
             # F5-D-lite 代理腿：远程字节不过盘，用内存缩图封顶（ew 已
             # 在函数头按无凭据口径钳过）；缩图失败回退原始字节。
-            _shrunk = image_store.shrink_image_bytes(_content, ew)
+            _shrunk = image_store.shrink_image_bytes(
+                _content, ew, fmt=img_fmt)
             if _shrunk is not None:
-                _content, _media_type = _shrunk, "image/jpeg"
+                _content, _media_type = _shrunk, (
+                    "image/webp" if img_fmt == "webp" else "image/jpeg")
         return Response(
             content=_content,
             media_type=_media_type,
@@ -524,7 +540,7 @@ def _item_image_impl(item_id: str, image_type: str, request: Request,
         logger.warning("本地图片文件缺失，已排队修复：%s", src)
         _queue_image_repair(db, item, src)
         raise HTTPException(status_code=404, detail="Image not found")
-    return _serve_sized(src, ew, eh)
+    return _serve_sized(src, ew, eh, img_fmt)
 
 
 @emby_router.get("/emby/Items/{item_id}/Images/{image_type}/{index}")
@@ -533,11 +549,13 @@ def item_image_index(item_id: str, image_type: str, index: str, request: Request
                       db: Session = Depends(get_db),
                       user: models.WebUser = Depends(optional_emby_user),
                       maxWidth: str | None = None, maxHeight: str | None = None,
-                      w: str | None = None, h: str | None = None):
+                      w: str | None = None, h: str | None = None,
+                      format: str | None = None):
     # 客户端普遍请求 /Images/Backdrop/0、/Images/Primary/0 这类带序号的地址。
     # 旧实现只注册了 Primary，其它类型（Backdrop/Thumb 等）会直接 404。
     return item_image(item_id, image_type, request, db, user,
-                      maxWidth=maxWidth, maxHeight=maxHeight, w=w, h=h)
+                      maxWidth=maxWidth, maxHeight=maxHeight, w=w, h=h,
+                      format=format)
 
 
 @emby_router.get("/emby/Persons/{name}/Images/Primary")
@@ -546,7 +564,8 @@ def person_image(name: str, request: Request,
                  db: Session = Depends(get_db),
                  user: models.WebUser = Depends(get_emby_user),
                  maxWidth: str | None = None, maxHeight: str | None = None,
-                 w: str | None = None, h: str | None = None):
+                 w: str | None = None, h: str | None = None,
+                 format: str | None = None):
     """演员头像（v2.51.0）：``_item_dto`` 里 People 条目的 ``PrimaryImageTag``
     指向这里，对标 Emby 官方的 ``/emby/Persons/{Name}/Images/Primary``。
 
@@ -559,10 +578,13 @@ def person_image(name: str, request: Request,
     下载本身走 PA-076 的逐跳出站守卫（scheme 校验本身不是 SSRF 防护）。
     """
     ew, eh = image_store.pick_dim(maxWidth, w), image_store.pick_dim(maxHeight, h)
-    return _serve_person_image(name, db, ew, eh)
+    _accept = request.headers.get("accept") if request is not None else None
+    img_fmt = "webp" if image_store.wants_webp(format, _accept) else "jpg"
+    return _serve_person_image(name, db, ew, eh, img_fmt)
 
 
-def _serve_person_image(name: str, db: Session, ew=None, eh=None):
+def _serve_person_image(name: str, db: Session, ew=None, eh=None,
+                        fmt: str = "jpg"):
     """按演员名取第一条有头像的行并下发（本地化失败 404，不代理、不 5xx）。"""
     person = (
         db.query(em.EmbyPerson)
@@ -578,7 +600,7 @@ def _serve_person_image(name: str, db: Session, ew=None, eh=None):
         raise HTTPException(status_code=404, detail="Image not found")
     cached = image_store.localize(src) or image_store.landed_path(src)
     if cached and os.path.isfile(cached):
-        return _serve_sized(cached, ew, eh)
+        return _serve_sized(cached, ew, eh, fmt)
     raise HTTPException(status_code=404, detail="Image not found")
 
 

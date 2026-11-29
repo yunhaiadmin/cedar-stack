@@ -105,6 +105,7 @@ def item_image_cached(
     maxHeight: str | None = None,
     w: str | None = None,
     h: str | None = None,
+    format: str | None = None,
 ):
     """条目图片：实现见 media_routes（v2.13.0 拆分），这里只补条件请求
 
@@ -119,7 +120,7 @@ def item_image_cached(
     return with_conditional_get(
         media_routes.item_image(item_id, image_type, request, db, user,
                                 maxWidth=maxWidth, maxHeight=maxHeight,
-                                w=w, h=h),
+                                w=w, h=h, format=format),
         request,
     )
 
@@ -135,12 +136,13 @@ def item_image_index_cached(
     maxHeight: str | None = None,
     w: str | None = None,
     h: str | None = None,
+    format: str | None = None,
 ):
     """带序号的图片地址（/Images/Backdrop/0 等）：同样交给 media_routes 的实现（同步）"""
     return with_conditional_get(
         media_routes.item_image_index(item_id, image_type, index, request, db, user,
                                       maxWidth=maxWidth, maxHeight=maxHeight,
-                                      w=w, h=h),
+                                      w=w, h=h, format=format),
         request,
     )
 

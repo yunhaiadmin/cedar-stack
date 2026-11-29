@@ -414,7 +414,7 @@ def test_person_image_serves_localized_file(db, tmp_path):
         media_routes, "_serve_sized", return_value="SERVED") as m_serve:
         got = media_routes.person_image("张三", _fake_request(), db)
     assert got == "SERVED"
-    m_serve.assert_called_once_with(str(avatar), None, None)
+    m_serve.assert_called_once_with(str(avatar), None, None, "jpg")
 
 
 def test_person_image_404_cases(db):
