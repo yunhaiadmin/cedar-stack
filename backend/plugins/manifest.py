@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 #: 核心契约版本（独立于产品版本号）。契约只增不改语义时保持大版本。
-CORE_API_VERSION = "1.0"
+CORE_API_VERSION = "1.1"
 
 #: 官方插件保留前缀：只有官方签名包/内置插件可用。
 OFFICIAL_ID_PREFIX = "aetrix."
@@ -78,6 +78,7 @@ class PluginManifest:
     capabilities: list = field(default_factory=list)
     permissions: list = field(default_factory=list)
     config_spec: list = field(default_factory=list)
+    data_scope: list = field(default_factory=list)
     default_enabled: bool = True
 
     @property
@@ -93,6 +94,7 @@ class PluginManifest:
             "capabilities": list(self.capabilities),
             "permissions": list(self.permissions),
             "config_spec": list(self.config_spec),
+            "data_scope": list(self.data_scope),
             "default_enabled": bool(self.default_enabled),
         }
 
@@ -128,6 +130,24 @@ def _validate_config_spec(spec: Any) -> list:
                 raise ManifestError(f"config_spec 字段 {key} 是 select 必须给 options")
             entry["options"] = [str(o) for o in options]
         out.append(entry)
+    return out
+
+
+def _validate_data_scope(scope: Any) -> list:
+    """业务数据表归属声明（可选）：卸载可选清理只许动声明内的表，
+    框架按白名单执法。表名从严（小写标识符），防注入形态混入。"""
+    if scope is None:
+        return []
+    if not isinstance(scope, list):
+        raise ManifestError("data_scope 必须是数组")
+    out = []
+    for name in scope:
+        name = str(name or "").strip()
+        if not re.match(r"^[a-z][a-z0-9_]*$", name):
+            raise ManifestError(f"data_scope 表名非法：{name!r}")
+        if name in out:
+            raise ManifestError(f"data_scope 表名重复：{name}")
+        out.append(name)
     return out
 
 
@@ -173,5 +193,6 @@ def parse_manifest(data: Any) -> PluginManifest:
         homepage=str(data.get("homepage") or ""),
         capabilities=caps, permissions=perms,
         config_spec=_validate_config_spec(data.get("config_spec")),
+        data_scope=_validate_data_scope(data.get("data_scope")),
         default_enabled=bool(data.get("default_enabled", True)),
     )

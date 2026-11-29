@@ -2438,7 +2438,8 @@ class TeamOrder(Base):
 class PluginRegistry(Base):
     """插件注册表：启停状态的唯一事实来源（api/worker 两侧共读）。
 
-    status: enabled / disabled / error；source: builtin / upload / store；
+    status: enabled / disabled / error / uninstalled（内置卸载墓碑）；
+    source: builtin / upload / store；
     signature_status: builtin / official / unsigned（一期安装只放行
     official，unsigned 仅预留登记口径、不放行装载）。
     """
