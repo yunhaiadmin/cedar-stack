@@ -6721,18 +6721,23 @@ def _note_scan_feed(db: Session, library: emby_models.Library, stats: dict,
     """
     try:
         from backend.panel_feed import note_feed
+        from backend.emby_server import path_alias
+
+        def _feed_text(raw: str) -> str:
+            return path_alias.alias_text_with_db(db, raw)
+
         added = int(stats.get("added") or 0)
         updated = int(stats.get("updated") or 0)
         removed = int(stats.get("removed") or 0)
         lib_id = getattr(library, "id", None)
         if added or updated:
-            note_feed(db, f"扫描完成 · 新增 {added} · 更新 {updated}",
+            note_feed(db, _feed_text(f"扫描完成 · 新增 {added} · 更新 {updated}"),
                       event_type="scan", library_id=lib_id)
         elif status != SCAN_STATUS_SUCCESS:
-            note_feed(db, f"扫描完成（{status}）", event_type="scan",
+            note_feed(db, _feed_text(f"扫描完成（{status}）"), event_type="scan",
                       library_id=lib_id)
         if removed:
-            note_feed(db, f"死链清理 · 清理了 {removed} 条失效条目",
+            note_feed(db, _feed_text(f"死链清理 · 清理了 {removed} 条失效条目"),
                       event_type="system", library_id=lib_id)
     except Exception:  # noqa: BLE001 — 埋点失败绝不能影响扫描结果落库
         logger.warning("扫描 feed 埋点失败 library_id=%s",

@@ -1694,6 +1694,10 @@ class LibrarySource(Base):
     scan_priority = Column(Integer, default=0)
     enable_detail_prefetch = Column(Boolean, default=False)
     is_enabled = Column(Boolean, default=True)
+    # 播报显示名（2026-11-29 路径映射小单）：通知文案里这个来源的路径
+    # 显示成这个名字（如「MP国产剧」）；空 = 没配，播报回落挂载名/原路径。
+    # 只影响展示层（path_alias），扫描/入库一律不读这一列。
+    display_name = Column(String(100), default="")
     created_at = Column(DateTime, default=datetime.now)
 
 

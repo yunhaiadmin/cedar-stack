@@ -1967,10 +1967,14 @@ def _stored_backends(library) -> list[str]:
     return split_library_paths(getattr(library, "storage_backends", ""))
 
 
-def library_path_entries(library, mounts: Optional[dict] = None) -> list[dict]:
+def library_path_entries(library, mounts: Optional[dict] = None,
+                         source_names: Optional[dict] = None) -> list[dict]:
     """把媒体库的 ``paths`` 拆成**界面友好的路径条目**（隐藏 mount:// 前缀）
 
-    每条：``{path, backend, backend_label, mount_id, mount_name, source, raw}``
+    每条：``{path, backend, backend_label, mount_id, mount_name, source, raw,
+    display_name}``。``source_names`` 是 ``{(mount_id, sub_path): 显示名}``
+    （来自 library_sources.display_name，播报文案用）；不传时 display_name
+    一律空串，行为与旧版一致。
 
     - ``path``：挂载来源给挂载内路径（``/视频/剧集/国产剧``），本机来源给绝对路径；
     - ``backend``：``local`` / ``rclone`` / ``115``，老数据靠「挂载类型 + 路径前缀」现推；
@@ -2000,6 +2004,8 @@ def library_path_entries(library, mounts: Optional[dict] = None) -> list[dict]:
                 "mount_name": getattr(mount, "name", "") if mount is not None else "",
                 "source": "mount",
                 "raw": raw,
+                "display_name": (source_names or {}).get(
+                    (mount_id, rel or "/"), ""),
             })
             continue
         backend = (remembered or normalize_storage_backend(detect_mount_type(raw))
@@ -2012,6 +2018,7 @@ def library_path_entries(library, mounts: Optional[dict] = None) -> list[dict]:
             "mount_name": "",
             "source": "local" if raw.startswith("/") else "prefix",
             "raw": raw,
+            "display_name": (source_names or {}).get((None, raw), ""),
         })
     return entries
 

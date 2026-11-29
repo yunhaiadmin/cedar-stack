@@ -632,6 +632,7 @@ async function saveForm(thenScan = false) {
     path: e.path,
     backend: e.backend,
     mount_id: e.mount_id ?? null,
+    display_name: e.display_name ?? '',
   }))
   const virtual = !!libFormTarget.value?.is_virtual
   if (!name) {
