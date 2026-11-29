@@ -53,6 +53,8 @@ SCHEMAS: dict[str, dict[str, tuple]] = {
     "team": config_schema.TEAM_CONFIG_SCHEMA,
     # 播放交付编排器（换代线 step 5，2026-11-01）：开关 + 计划 TTL
     "delivery_plan": config_schema.DELIVERY_PLAN_CONFIG_SCHEMA,
+    # Go 中继灰度（迁移第 1 步后半段，2026-11-29）：总开关/比例/白名单/内网地址
+    "go_relay": config_schema.GO_RELAY_CONFIG_SCHEMA,
     # 列表去重缓存（2026-10-18）：开关 + TTL + 条目上限
     "items_cache": config_schema.ITEMS_CACHE_CONFIG_SCHEMA,
     # 转存调度（2026-10-30）：跨 provider 开关 + 三个并发上限
