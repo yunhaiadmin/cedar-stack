@@ -1198,7 +1198,8 @@ ECONOMY_CONFIG_SCHEMA: dict[str, tuple] = {
     # 签到/活力/观影能量/能量购订阅/邀请返利等货币键已随货币于 2026-11-13
     # 下线（checkin_*、vitality_*、watch_points_*、recharge_enabled、
     # subscription_points_purchase_enabled、invitation_invitee_reward_points、
-    # invitation_rebate_percent、promotion_reward_amount 均已删除）。
+    # invitation_rebate_percent、promotion_reward_amount 均已删除；
+    # promotion_reward_enabled/type/days 于 2026-11-29 随推广奖励整套下线删除）。
     "media_seek_daily_limit": ("int", 0, _BIG),
     "media_seek_daily_vote_limit": ("int", 0, _BIG),
     # 求片减负（2026-11-10）：自动批准默认关（word 风格）；到货盯梢
@@ -1253,9 +1254,6 @@ ECONOMY_CONFIG_SCHEMA: dict[str, tuple] = {
     "device_limit_per_user": ("int", 0, _BIG), "device_limit_auto_evict": ("bool",),
     "login_log_retention_days": ("int", 0, _BIG),
     "max_pending_orders_per_user": ("int", 0, _BIG),
-    "promotion_reward_enabled": ("bool",),
-    "promotion_reward_type": ("raw",),
-    "promotion_reward_days": ("int", 0, _BIG),
     "stream_accel_enabled": ("bool",),
     "stream_accel_domain": ("raw",),
     "series_merge_interval_sec": ("int", 3600, 604800),

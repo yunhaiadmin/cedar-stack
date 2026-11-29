@@ -21,7 +21,7 @@ from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend import (authlog, codes, devices, library_scope, models, promotion,
+from backend import (authlog, codes, devices, library_scope, models,
                      realms, share_guard)
 from backend import access_guard  # noqa: E402  - 与其余模块同一行导入
 from backend.api.invitation import _generate_invite_code
@@ -1398,7 +1398,7 @@ def _inv_code_dto(code: models.InvitationCode, owner: str, now: datetime) -> dic
         "state_label": INV_CODE_STATE_LABELS.get(state, state),
         "expires_at": code.expires_at.isoformat() if code.expires_at else None,
         "expires_days_left": days_left,
-        # 本码专属奖励（0 = 跟随全局配置）：apply_invitation 以它优先发奖
+        # 本码专属奖励（历史字段：积分奖励已下线、推广奖励已于 2026-11-29 删除，发放侧不再读取）
         "reward_points": int(code.reward_points or 0),
         "created_at": code.created_at.isoformat() if code.created_at else None,
         # 批次字段对齐（2026-11-29）：与卡码同口径，存量行为 NULL
@@ -1425,8 +1425,8 @@ class InvitationCodeGenerateRequest(BaseModel):
     whitelist: str = ""
     # 批次命名（2026-11-29 字段对齐）：整批共用，与卡码 batch_name 同口径
     batch_name: str = Field(default="", max_length=100)
-    # 本批码的专属奖励（积分）：0/不填 = 跟随推广配置 promotion_reward_amount
-    # （r31 起接通；2026-10-23 去重后由 promotion.grant 统一发放）
+    # 本批码的专属奖励（积分，历史字段）：积分奖励已随货币下线、
+    # 推广奖励已于 2026-11-29 整套删除，发放侧不再读取；保留字段仅为存量码兼容
     reward_points: Optional[int] = Field(default=None, ge=0, le=1000000)
 
 
@@ -1689,67 +1689,6 @@ def list_invitation_codes(
         ],
         "codes": page,
     }
-
-
-# ==================== 推广奖励（v2.44.0 第一阶段） ====================
-#
-# 开关与阈值全在 SystemConfig（``backend/promotion.py``），出厂全关/全 0：
-# 管理员不手动打开，邀请成功就不会多发任何东西。
-
-
-class PromotionPolicyRequest(BaseModel):
-    policy: dict
-
-
-@admin_ops_router.get("/promotion")
-def get_promotion(
-    current_admin: models.WebUser = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-    limit: int = 100,
-    offset: int = 0,
-):
-    """推广奖励：策略 + 汇总 + 发放流水（只读）"""
-    total = db.query(func.count(models.PromotionReward.id)).scalar() or 0
-    day_ago = datetime.now() - timedelta(hours=24)
-    reward_24h = db.query(func.count(models.PromotionReward.id)).filter(
-        models.PromotionReward.created_at >= day_ago
-    ).scalar() or 0
-
-    rows = (
-        db.query(models.PromotionReward)
-        .order_by(models.PromotionReward.created_at.desc())
-        .offset(max(offset, 0))
-        .limit(min(max(limit, 1), 300))
-        .all()
-    )
-    user_ids = {r.inviter_id for r in rows} | {r.invitee_id for r in rows}
-    names = {u.id: u.username for u in db.query(models.WebUser).filter(
-        models.WebUser.id.in_(user_ids)).all()} if user_ids else {}
-
-    return {
-        "success": True,
-        "policy": promotion.policy_payload(db),
-        "summary": {"total": int(total), "reward_24h": int(reward_24h)},
-        "rewards": [
-            {**promotion.dto(r, names.get(r.invitee_id, "已注销")),
-             "inviter_username": names.get(r.inviter_id, "已注销")}
-            for r in rows
-        ],
-    }
-
-
-@admin_ops_router.put("/promotion/policy")
-def update_promotion_policy(
-    payload: PromotionPolicyRequest,
-    current_admin: models.WebUser = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    """写回推广奖励策略（只认白名单键，非法值保持原值不动）"""
-    applied = promotion.write_policy(db, payload.policy)
-    _audit(db, current_admin, "promotion_policy_update", "system", None, applied)
-    db.commit()
-    return {"success": True, "applied": applied,
-            "policy": promotion.policy_payload(db)}
 
 
 __all__ = ["admin_ops_router"]

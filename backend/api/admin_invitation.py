@@ -2,7 +2,7 @@
 """管理端·邀请总览（2026-11-14 邀请全套单新增）。
 
 与既有管理面的分工：邀请记录列表在 admin_economy（/economy/invitations）、
-渠道码管理与推广奖励策略在 admin_ops、返利比例等钱包键在钱包批 1 的
+渠道码管理在 admin_ops、返利比例等钱包键在钱包批 1 的
 Settings 经济分组。本模块只补「钱与转化」的总览：
 
 - GET  /api/admin/invite/overview     邀请规模/付费转化/返利总额/待入账

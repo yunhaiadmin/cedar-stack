@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 邀请管理：邀请记录、邀请码、推广奖励（会员天数）
+ * 邀请管理：邀请记录、邀请码、推广者、策略与返利
  *
- * 推广奖励策略（PUT /promotion/policy）在本页的「推广奖励」卡上直接
- * 展示与编辑，与系统设置写的是同一组键。
+ * 邀请人奖励「推广奖励」（邀请成功发会员天数）已于 2026-11-29 整套
+ * 删除；邀请人的回报只剩好友付费返利（本页「策略与返利」签）。
  * 积分流水 / 手动调分 / 流水审计已随货币于 2026-11-13 下线删除。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -11,7 +11,7 @@ import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
-  AlertTriangle, Coins, Download, Gift, Megaphone, Plus, QrCode, RefreshCw, Save, TrendingUp, UserPlus, Users,
+  AlertTriangle, Coins, Download, Gift, Plus, QrCode, RefreshCw, Save, TrendingUp, UserPlus, Users,
 } from 'lucide-vue-next'
 import {
   exportInvitePromotersCsv,
@@ -39,15 +39,11 @@ import {
 } from '@/api/economy'
 import {
   fetchInvitationCodes,
-  fetchPromotion,
   fetchUsers,
   generateInvitationCodes,
   revokeInvitationCodes,
   updateInvitationCode,
-  updatePromotionPolicy,
   type InvitationCodeRow,
-  type PromotionPolicy,
-  type PromotionResponse,
 } from '@/api/admin'
 import { useAuthStore } from '@/stores/auth'
 import DataTable from '@/components/DataTable.vue'
@@ -499,114 +495,9 @@ async function handleRevoke(rows: InvitationCodeRow[]) {
   await loadCodes()
 }
 
-// ===== 推广奖励：当前策略（可编辑）+ 发放记录台账 =====
-// 策略写的是 SystemConfig 的 promotion_reward_* 四个键（PUT /promotion/policy），
-// 与「系统设置 → 邀请返利」里的同名字段是同一份配置。
 const auth = useAuthStore()
 /** 只读角色（viewer）不能写；服务端 admin_roles 仍会自己判一次 */
 const canWrite = computed(() => auth.admin?.can_write !== false)
-
-const promo = ref<PromotionResponse | null>(null)
-const promoLoading = ref(false)
-const promoSaving = ref(false)
-
-/** 编辑表单：加载后从服务端策略回填，前端不维护默认值 */
-const promoForm = reactive({
-  enabled: false,
-  reward_type: 'days' as PromotionPolicy['reward_type'],
-  days: 0,
-})
-
-function fillPromoForm(policy: PromotionPolicy) {
-  promoForm.enabled = policy.enabled
-  promoForm.reward_type = policy.reward_type
-  promoForm.days = policy.days
-}
-
-async function loadPromotion() {
-  promoLoading.value = true
-  try {
-    promo.value = await fetchPromotion({ limit: 100 })
-    fillPromoForm(promo.value.policy)
-  } catch {
-    /* 拦截器已提示 */
-  } finally {
-    promoLoading.value = false
-  }
-}
-
-const promoPolicy = computed(() => promo.value?.policy ?? null)
-
-/** 类型标签以服务端给的为准，缺了再兜底 */
-function promoTypeLabel(type: string): string {
-  return promoPolicy.value?.reward_type_labels?.[type]
-    ?? '有效期（天）'
-}
-
-/** 当前（已保存的）策略为什么不发：关着 / 当前档位数值为 0 */
-const promoInactiveReason = computed(() => {
-  const p = promoPolicy.value
-  if (!p || p.active) return ''
-  if (!p.enabled) return '推广奖励开关已关闭。'
-  return '奖励类型为「有效期」，但天数为 0。'
-})
-
-/** 表单里的值是否和已保存的不同（没改就不让点保存） */
-const promoDirty = computed(() => {
-  const p = promoPolicy.value
-  if (!p) return false
-  return p.enabled !== promoForm.enabled
-    || p.reward_type !== promoForm.reward_type
-    || p.days !== promoForm.days
-})
-
-/** 按表单值预判保存后的效果，写进二次确认文案 */
-function promoEffectText(): string {
-  if (!promoForm.enabled) return '保存后推广奖励关闭：邀请成功不再给邀请人发推广奖励（渠道码专属奖励也不发）。'
-  const value = promoForm.days
-  if (value <= 0) return '保存后天数为 0：邀请成功不会给邀请人发放任何推广奖励。'
-  return `保存后每成功邀请 1 人，邀请人加 ${value} 天会员有效期（归属当前服）。`
-}
-
-async function savePromotionPolicy() {
-  if (!promoPolicy.value) return
-  try {
-    await ElMessageBox.confirm(
-      `${promoEffectText()}只影响之后的邀请，已发放的记录不变。确认保存？`,
-      '修改推广奖励策略',
-      { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  promoSaving.value = true
-  try {
-    const res = await updatePromotionPolicy({
-      promotion_reward_enabled: promoForm.enabled,
-      promotion_reward_type: promoForm.reward_type,
-      promotion_reward_days: promoForm.days,
-    })
-    if (promo.value) promo.value = { ...promo.value, policy: res.policy }
-    fillPromoForm(res.policy)
-    ElMessage.success('推广奖励策略已保存')
-  } catch {
-    /* 拦截器已提示（只读角色会收到 403） */
-  } finally {
-    promoSaving.value = false
-  }
-}
-
-function resetPromoForm() {
-  if (promoPolicy.value) fillPromoForm(promoPolicy.value)
-}
-
-const promoColumns: DataColumn[] = [
-  { key: 'inviter_username', label: '邀请人', width: 130, mobile: 'title' },
-  { key: 'invitee_username', label: '被邀请人', width: 130 },
-  { key: 'reward_type_label', label: '类型', width: 120 },
-  { key: 'reward_value', label: '数值', width: 90 },
-  { key: 'created_at', label: '时间' },
-]
 
 /** 邀请码状态 → 徽章配色 */
 function codeBadge(state: string): string {
@@ -926,7 +817,6 @@ async function saveTrialPolicy() {
 function reloadAll() {
   load()
   loadCodes()
-  loadPromotion()
   loadInviteMoney()
   loadPromoters()
 }
@@ -939,7 +829,7 @@ onMounted(reloadAll)
     <PageHeader
       eyebrow="经营"
       title="邀请管理"
-      description="邀请码的生成与台账、邀请记录、推广奖励（会员天数）都在这。"
+      description="邀请码的生成与台账、邀请记录、返利与福利邀请都在这。"
     >
       <template #actions>
         <el-button :icon="RefreshCw" :loading="loading" @click="reloadAll">刷新</el-button>
@@ -1178,123 +1068,6 @@ onMounted(reloadAll)
       </el-tab-pane>
 
       <el-tab-pane label="策略与返利" name="policy">
-    <!-- 推广奖励：当前策略（可编辑，PUT /promotion/policy）+ 发放记录台账 -->
-    <SectionCard
-      title="推广奖励"
-      :icon="Megaphone"
-      description="邀请成功后给邀请人的那一笔（会员天数），全走配置。出厂开关为开、天数为 0，所以不改数值就不会发。"
-      flush
-    >
-      <!-- 保存按钮组在卡头右（改版批 1）：不再沉在卡底 -->
-      <template v-if="promoPolicy" #actions>
-        <el-button :disabled="!promoDirty || promoSaving" @click="resetPromoForm">撤销修改</el-button>
-        <el-button
-          type="primary"
-          :icon="Save"
-          :loading="promoSaving"
-          :disabled="!canWrite || !promoDirty"
-          @click="savePromotionPolicy"
-        >
-          保存策略
-        </el-button>
-      </template>
-
-      <EmptyState
-        v-if="!promo && !promoLoading"
-        :icon="AlertTriangle"
-        title="推广奖励配置加载失败"
-        compact
-      >
-        <template #actions><el-button size="small" @click="loadPromotion">重试</el-button></template>
-      </EmptyState>
-
-      <template v-else>
-        <div v-if="promoPolicy" class="promo-policy">
-          <el-alert
-            v-if="!promoPolicy.active"
-            type="warning"
-            show-icon
-            :closable="false"
-            class="promo-zero-alert"
-            title="当前邀请成功不会发放任何奖励"
-          >
-            <template #default>
-              {{ promoInactiveReason }}需要发奖请在下方填写天数并保存。
-            </template>
-          </el-alert>
-          <div v-else class="promo-active-line">
-            <span class="au-badge au-badge-green">生效中</span>
-            <span>
-              每成功邀请 1 人，邀请人得
-              <strong class="num">
-                {{ `${promoPolicy.days} 天会员有效期` }}
-              </strong>
-            </span>
-          </div>
-
-          <el-form label-position="top" class="promo-form" :disabled="!canWrite || promoSaving" @submit.prevent>
-            <el-form-item label="推广奖励开关">
-              <el-switch v-model="promoForm.enabled" active-text="开启" inactive-text="关闭" />
-            </el-form-item>
-            <el-form-item label="奖励类型">
-              <el-radio-group v-model="promoForm.reward_type">
-                <el-radio-button
-                  v-for="type in promoPolicy.reward_types"
-                  :key="type"
-                  :value="type"
-                >
-                  {{ promoTypeLabel(type) }}
-                </el-radio-button>
-              </el-radio-group>
-            </el-form-item>
-            <el-form-item label="有效期天数（类型为「有效期」时生效，0 = 不发）">
-              <el-input-number
-                v-model="promoForm.days"
-                :min="0"
-                :max="3650"
-                :precision="0"
-                aria-label="推广奖励有效期天数"
-              />
-              <span class="field-suffix">天</span>
-            </el-form-item>
-          </el-form>
-          <p class="promo-hint-line">
-            <span v-if="!canWrite">当前账号是只读角色，只能查看。</span>
-            <span v-else>保存前会再确认一次；只影响之后的邀请。</span>
-          </p>
-        </div>
-
-        <DataTable
-          class="flush-table"
-          :rows="promo?.rewards || []"
-          :columns="promoColumns"
-          :loading="promoLoading"
-          empty="还没有推广奖励记录"
-          empty-description="策略生效后，有人通过邀请注册成功，奖励记录会出现在这里。"
-        >
-          <template #cell-inviter_username="{ row }">
-            <span class="user-name">{{ row.inviter_username || '—' }}</span>
-          </template>
-          <template #cell-invitee_username="{ row }">{{ row.invitee_username }}</template>
-          <template #cell-reward_type_label="{ row }">
-            <span class="au-badge au-badge-info">{{ row.reward_type_label }}</span>
-          </template>
-          <template #cell-reward_value="{ row }">
-            <span class="amt-in">+{{ row.reward_value }}</span>
-          </template>
-          <template #cell-created_at="{ row }"><span class="num">{{ fmtTime(row.created_at) }}</span></template>
-          <template #empty>
-            <EmptyState
-              compact
-              :icon="Megaphone"
-              title="还没有推广奖励记录"
-              description="策略生效（开关开且数值大于 0）后，邀请成功发出的奖励会记在这里。"
-            />
-          </template>
-        </DataTable>
-      </template>
-    </SectionCard>
-
     <!-- 返利与福利邀请（2026-11-14）：返利总览 + 明细 + 补入账 + 送试用策略 -->
     <SectionCard
       title="返利与福利邀请"
@@ -1585,24 +1358,6 @@ onMounted(reloadAll)
 .badge-warn { background: var(--au-warning-soft); color: var(--au-warning); border-color: var(--au-warning-border); }
 
 .field-suffix { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
-
-/* ---------- 推广奖励策略 ---------- */
-.promo-policy {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 4px 20px 16px;
-  border-bottom: 1px solid var(--au-border);
-}
-.promo-active-line { display: flex; align-items: center; gap: 10px; font-size: var(--ax-fs-aux); color: var(--au-text-2); }
-.promo-form {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 0 16px;
-}
-.promo-form :deep(.el-form-item__content) { gap: 8px; flex-wrap: nowrap; }
-/* 策略提示行（改版批 1）：保存按钮已上移到卡头右，这里只留一行提示 */
-.promo-hint-line { margin: 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
 
 /* 批次名：点一下只看这一批 */
 .batch-link {

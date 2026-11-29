@@ -121,11 +121,6 @@ ECONOMY_CONFIG_KEYS = {
     "device_limit_per_user": "int", "device_limit_auto_evict": "bool",
     "login_log_retention_days": "int",
     "max_pending_orders_per_user": "int",
-    # 推广奖励（v2.44.0）：总开关缺省开（天数为 0 时不发放），留在面板落库；
-    # 余额（积分）型奖励与金额键已随货币下线，promotion 只发会员天数。
-    "promotion_reward_enabled": "bool",
-    "promotion_reward_type": "str",
-    "promotion_reward_days": "int",
     # 流媒体加速（v2.49.0）：总开关缺省开，留在面板落库；域名点保存即生效
     "stream_accel_enabled": "bool",
     "stream_accel_domain": "str",
@@ -147,12 +142,8 @@ def economy_get_settings(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    from backend.promotion import CONFIG_ENABLED as _promo_enabled
-    from backend.promotion import DEFAULTS as _promo_defaults
-
     # 缺行时这几个开关回代码缺省（开）。其余键仍回空串，由各读取方自己兜底。
     missing_on = {
-        _promo_enabled: _promo_defaults[_promo_enabled],
         "stream_accel_enabled": "true",
         # 钱包批 1：这两个开关代码默认也是开（见 wallet.WALLET_CONFIG_DEFAULTS），
         # 面板必须如实显示，不能因为没落库行就显示成关。
