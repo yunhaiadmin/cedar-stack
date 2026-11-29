@@ -135,6 +135,9 @@ def _do_notify(
 
         emoji = _library_emoji(library_name, collection_type)
         text = _build_message(emoji, library_name, summary)
+        # 路径显示名（2026-11-29）：正文里若出现内部路径，换成显示名再发
+        from backend.emby_server import path_alias
+        text = path_alias.alias_text_with_db(db, text)
         photos = _collect_photos(summary)
 
         staff_ids = _staff_ids(db)

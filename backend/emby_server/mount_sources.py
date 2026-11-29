@@ -422,7 +422,8 @@ def reverse_sync_legacy_columns(rows, submitted_paths) -> tuple[str, str]:
     return ",".join(submitted_paths), ",".join(root_ids)
 
 
-def write_library_sources(db, library, paths, mount_ids) -> dict:
+def write_library_sources(db, library, paths, mount_ids,
+                          display_names=None) -> dict:
     """管理端保存库：只写新表，旧列反向同步（清单第 2 项，双写期）。
 
     - ``paths`` / ``mount_ids`` 是提交的旧形态值（调用方已校验）；
@@ -440,12 +441,26 @@ def write_library_sources(db, library, paths, mount_ids) -> dict:
     derived, warnings = derive_source_rows(shim)
     for warning in warnings:
         logger.warning(warning)
+    # 显示名保全（2026-11-29 路径映射小单）：全量重写会删光重插，先把
+    # 已配的 display_name 按 (mount_id, sub_path) 记下来带过去；调用方
+    # 显式传 display_names 时以它为准（空串 = 清掉这个来源的显示名）。
+    kept_names = {
+        (row.mount_id, row.sub_path): row.display_name
+        for row in db.query(em.LibrarySource).filter(
+            em.LibrarySource.library_id == library.id).all()
+        if (getattr(row, "display_name", "") or "").strip()
+    }
+    if display_names:
+        kept_names.update(display_names)
     db.query(em.LibrarySource).filter(
         em.LibrarySource.library_id == library.id).delete()
     for row in derived:
-        db.add(em.LibrarySource(library_id=library.id,
-                                mount_id=row["mount_id"],
-                                sub_path=row["sub_path"]))
+        db.add(em.LibrarySource(
+            library_id=library.id,
+            mount_id=row["mount_id"],
+            sub_path=row["sub_path"],
+            display_name=(kept_names.get(
+                (row["mount_id"], row["sub_path"]), "") or "")[:100]))
     legacy_paths, legacy_mount_ids = reverse_sync_legacy_columns(derived, paths)
     library.paths = legacy_paths
     library.mount_ids = legacy_mount_ids

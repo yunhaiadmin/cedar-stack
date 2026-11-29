@@ -698,6 +698,10 @@ def push_digest(db, now: datetime | None = None) -> dict:
         return {**empty, "reason": "empty"}
     text = build_message(tv_groups, movie_rows)
     chunks = build_message_chunks(tv_groups, movie_rows)
+    from backend.emby_server import path_alias
+    text = path_alias.alias_text_with_db(db, text)
+    for _chunk in chunks:
+        _chunk["text"] = path_alias.alias_text_with_db(db, _chunk["text"])
     photo_path = pick_photo_path(movie_rows, tv_groups)
     sent_movies = 0
     sent_groups = 0

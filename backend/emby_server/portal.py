@@ -1612,6 +1612,9 @@ class LibraryPathEntry(BaseModel):
     mount_id: int | None = None
     mount_name: str = ""
     backend_label: str = ""
+    # 播报显示名（2026-11-29 路径映射小单）：这个来源在通知文案里显示的
+    # 名字，落 library_sources.display_name；空 = 没配（回落挂载名）。
+    display_name: str = ""
 
 
 class LibraryCreate(BaseModel):
@@ -1786,6 +1789,27 @@ def _resolve_entry_mounts(db: Session, entries: list[LibraryPathEntry]) -> list[
     return out
 
 
+def _entry_display_names(db: Session,
+                         entries: list[LibraryPathEntry]) -> dict:
+    """路径条目 → ``{(mount_id, sub_path): 显示名}``（write_library_sources 用）。
+
+    键与来源行落库口径一致：挂载条目按 raw 拆回 (mount_id, 子目录)，
+    本机条目键是 (None, 原路径)。每条都给（含空串 = 清掉显示名），
+    没出现在条目里的来源行（如 mount_ids 根行）由写侧的保全逻辑兜底。
+    """
+    resolved = _resolve_entry_mounts(db, entries)
+    names: dict = {}
+    for entry, item in zip(entries, resolved):
+        raw = item["raw"]
+        parsed = mount_lib.parse_mount_path(raw)
+        if parsed is not None:
+            key = (parsed[0], parsed[1] or "/")
+        else:
+            key = (None, raw)
+        names[key] = (entry.display_name or "").strip()[:100]
+    return names
+
+
 def _library_path_payload(db: Session, entries: list[LibraryPathEntry]) -> tuple[str, str]:
     """路径条目 → ``(paths 字段, storage_backends 字段)``（两者逐条对应，一次写入）"""
     resolved = _resolve_entry_mounts(db, entries)
@@ -1898,6 +1922,14 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
         return state
     # 路径回显要靠挂载表把 ``mount://<id>/…`` 还原成「挂载内路径 + 后端标签」（挂载数很少，一次查完）
     mounts_by_id = {m.id: m for m in db.query(em.StorageMount).all()}
+    # 来源显示名（路径映射小单）：{(库id, mount_id, sub_path): 显示名}，
+    # 一次查完按库拆给 library_path_entries，避免逐库查行。
+    source_names_by_lib: dict = {}
+    for srow in db.query(em.LibrarySource).all():
+        sname = (getattr(srow, "display_name", "") or "").strip()
+        if sname:
+            source_names_by_lib.setdefault(srow.library_id, {})[
+                (srow.mount_id, srow.sub_path)] = sname
     # 播放可达性：库的「归属节点」决定了内容要在哪台机器上真正存在（见 reachability 模块）
     # 按服各算一份上下文：一个服一条库地混在一个列表里时，不能用甲服的节点去判乙服的库
     reach_ctxs: dict = {}
@@ -1920,7 +1952,8 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
             "dynamic": dyn_payloads.get(lib.id),
             "paths": [p for p in (lib.paths or "").split(",") if p],
             # 简化路径条目：界面用它渲染列表（不带 mount:// 前缀，带存储后端标签）
-            "path_entries": mount_lib.library_path_entries(lib, mounts_by_id),
+            "path_entries": mount_lib.library_path_entries(
+                lib, mounts_by_id, source_names_by_lib.get(lib.id)),
             # 本机目录可读性（v2.46.0）：ok=可列举 / False=有路径读不到 / null=没有本机路径
             # 注意：下发的是布尔/None（前端用 === true/=== false 比较），不能把整个 state 字典塞进去
             "local_dirs_readable": local_readable.get(lib.id, {}).get("ok"),
@@ -2163,7 +2196,10 @@ def create_library(req: LibraryCreate, staff: models.WebUser = Depends(require_s
     db.add(lib)
     db.flush()  # 落 id，供新表行引用
     # 清单第 2 项：保存只写新表，旧列反向同步（双写期）。
-    mount_sources.write_library_sources(db, lib, req.paths, req.mount_ids)
+    mount_sources.write_library_sources(
+        db, lib, req.paths, req.mount_ids,
+        display_names=(_entry_display_names(db, req.path_entries)
+                       if req.path_entries is not None else None))
     db.commit()
     db.refresh(lib)
     return {"success": True, "id": lib.id, "guid": lib.guid}
@@ -2294,7 +2330,9 @@ def update_library(lib_id: int, req: LibraryUpdate, staff: models.WebUser = Depe
         # 与旧解析的子目录胜出过滤口径一致。
         mount_sources.write_library_sources(
             db, lib, mount_lib.split_library_paths(lib.paths),
-            mount_lib.parse_mount_ids(lib))
+            mount_lib.parse_mount_ids(lib),
+            display_names=(_entry_display_names(db, req.path_entries)
+                           if req.path_entries is not None else None))
     if req.is_enabled is not None:
         lib.is_enabled = req.is_enabled
     if req.scrape_policy is not None:

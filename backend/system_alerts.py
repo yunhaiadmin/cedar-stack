@@ -329,6 +329,9 @@ async def notify_alert(
             return False
 
         recipients = _recipient_ids(db, rule)
+        from backend.emby_server import path_alias
+        title = path_alias.alias_text_with_db(db, title)
+        message = path_alias.alias_text_with_db(db, message)
         full_message = message
         if metrics:
             compact = ", ".join(f"{k}={v}" for k, v in list(metrics.items())[:8])

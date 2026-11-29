@@ -1021,6 +1021,8 @@ export interface LibraryPathEntry {
   mount_name: string
   source: 'mount' | 'local' | 'prefix'
   raw: string
+  /** 播报显示名（可选）：入库/扫库播报文案里这个来源显示的名字，空 = 用挂载名 */
+  display_name?: string
 }
 
 /** 动态媒体库规则（后端 dynamic_library.normalize_rule 口径，字段一一对应） */
