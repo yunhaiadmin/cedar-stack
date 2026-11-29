@@ -433,3 +433,55 @@ def _derive_cover_from_rows(rows):
         "item_guid": None,
     }
 
+
+
+# ==================== 封面来源与刷新档位（Nova 借鉴·封面线） ====================
+# 与上面的 resolve 五件套无关：这里管的是**写侧口径**——封面是谁放的、
+# 自动路径能不能动它、刷新按什么档位走。resolve 路径不读这两列。
+#
+# 来源（Library.cover_source）：generated = 自动生成 / upload = 管理员
+# 直传。写路径（上传、生成落盘）负责落标记；历史行为 NULL 时按现状
+# 现推：无封面 → None；有样式 → generated；无样式有图 → upload。
+# 有样式的历史行只能按 generated 推——升级前它本来就会被自动重拼
+# 覆盖，推断保持旧行为；管理员重新上传一次即落 upload 标记受保护。
+#
+# 档位（Library.cover_refresh_mode）：off / on_new / daily。历史行
+# NULL 时按 cover_auto_regen 现推（开 = on_new、关 = off）。写入口
+# （portal 建库/改库）落档位时同步 cover_auto_regen = (mode == on_new)，
+# 让仍读老开关的代码看到一致口径。
+
+COVER_SOURCE_GENERATED = "generated"
+COVER_SOURCE_UPLOAD = "upload"
+COVER_REFRESH_OFF = "off"
+COVER_REFRESH_ON_NEW = "on_new"
+COVER_REFRESH_DAILY = "daily"
+_COVER_REFRESH_MODES = (COVER_REFRESH_OFF, COVER_REFRESH_ON_NEW, COVER_REFRESH_DAILY)
+
+
+def cover_source_of(lib) -> str | None:
+    """封面来源：显式标记优先，没标记按现状现推（规则见本节头注释）。"""
+    raw = (getattr(lib, "cover_source", None) or "").strip()
+    if raw in (COVER_SOURCE_GENERATED, COVER_SOURCE_UPLOAD):
+        return raw
+    if not getattr(lib, "cover_path", None):
+        return None
+    if getattr(lib, "cover_template", None):
+        return COVER_SOURCE_GENERATED
+    return COVER_SOURCE_UPLOAD
+
+
+def has_manual_cover(lib) -> bool:
+    """当前封面是不是管理员手传的（自动路径的跳过判据，唯一口径）。"""
+    return bool(getattr(lib, "cover_path", None)) and (
+        cover_source_of(lib) == COVER_SOURCE_UPLOAD
+    )
+
+
+def cover_refresh_mode_of(lib) -> str:
+    """刷新档位：显式档位优先，没标记按 cover_auto_regen 现推。"""
+    raw = (getattr(lib, "cover_refresh_mode", None) or "").strip()
+    if raw in _COVER_REFRESH_MODES:
+        return raw
+    if getattr(lib, "cover_auto_regen", False):
+        return COVER_REFRESH_ON_NEW
+    return COVER_REFRESH_OFF

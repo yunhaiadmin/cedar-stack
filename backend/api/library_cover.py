@@ -24,7 +24,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.emby_server import image_store, models as em
+from backend.emby_server import image_store, library_covers, models as em
 from backend.emby_server.portal import require_staff  # 与 admin_emby_router 同一个依赖
 from backend.emby_server.library_cover_render import (
     DEFAULT_TEMPLATE,
@@ -100,6 +100,8 @@ def _write_generated_cover(lib: em.Library, data: bytes) -> tuple[str, str | Non
         raise
     old = lib.cover_path
     lib.cover_path = relative
+    # 来源落标记：这张图是自动生成的，之后的自动路径可以动它
+    lib.cover_source = library_covers.COVER_SOURCE_GENERATED
     # F-P1-19：返回旧路径，调用方在 commit 成功后删除
     old_to_cleanup = old if (old and old != relative) else None
     return relative, old_to_cleanup
@@ -297,6 +299,10 @@ def _cover_worker(stop: threading.Event) -> None:
             try:
                 lib = db.query(em.Library).filter(em.Library.id == lib_id).first()
                 if lib is None or not lib.cover_template:
+                    _set_cover_state(lib_id, "done")
+                elif library_covers.has_manual_cover(lib):
+                    # 手传封面受保护（Nova 借鉴·封面保护）：自动队列无条件
+                    # 跳过——不动文件、不记失败；手动接口不走队列，不受影响
                     _set_cover_state(lib_id, "done")
                 else:
                     try:
