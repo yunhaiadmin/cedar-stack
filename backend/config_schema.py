@@ -355,6 +355,18 @@ DELIVERY_PLAN_CONFIG_SCHEMA: dict[str, tuple] = {
     "delivery_plan_ttl_sec": ("int", 30, 3600),
 }
 
+# Go 中继灰度（后端迁移 Go 第 1 步后半段，2026-11-29）：挂载腿
+# 字节搬运切流开关。读取唯一实现 emby_server.go_relay（热读、
+# 默认全关：无行＝关，总开关是迁移的一键回滚点）。纯
+# SystemConfig 键，不进 env.example（#1527 先例）。
+GO_RELAY_CONFIG_SCHEMA: dict[str, tuple] = {
+    "go_relay_enabled": ("bool",),
+    "go_relay_percent": ("int", 0, 100),
+    "go_relay_allowlist_users": ("raw",),
+    "go_relay_allowlist_items": ("raw",),
+    "go_relay_base_url": ("raw",),
+}
+
 # 列表去重缓存（2026-10-18）：Emby 列表接口 dropped 集合的服务端缓存。
 # enabled 默认开（纯性能优化、零行为变化）；ttl=0 或关 = 旧路径。
 ITEMS_CACHE_CONFIG_SCHEMA: dict[str, tuple] = {

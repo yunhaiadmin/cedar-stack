@@ -8724,9 +8724,30 @@ async def video_stream(
             # 热缓存命中/写穿/预读（吃掉每请求向谷歌重新开流的
             # 1.6–2.2s TTFB）；无 fid 的条目传 None、行为逐字不变。
             _mount_fid = getattr(item, "drive_file_id", None)
-            _mount_relay_resp = await serve_mount_relay_async(
-                target.value, request, target.headers, media_type, pt=_pt,
-                hot_identity=f"mount:{_mount_fid}" if _mount_fid else None)
+            _mount_hot_identity = (
+                f"mount:{_mount_fid}" if _mount_fid else None)
+            _mount_relay_resp = None
+            # Go 中继灰度（迁移第 1 步后半段，2026-11-29）：门禁/
+            # 选路全链已在上文跑完，这里只决定字节搬运交给 Go
+            # 还是 Python。开关默认关、无行＝关；命中且 Go 侧
+            # 出流成功才用 Go 的响应，Go 传输失败（回 None）落
+            # 回下方 Python 中继，行为与开关关时逐字一致。判定
+            # 读配置走 run_db 不堵事件循环。接线唯一实现在
+            # emby_server.go_relay，本步只接挂载腿（Drive 腿等
+            # Go 侧第 6 步 SA 池落地）。
+            from backend.emby_server import go_relay as _go_relay
+            _go_pick, _go_base = await run_db(
+                _go_relay.go_relay_route, db,
+                user_id=getattr(user, "id", None),
+                item_id=getattr(item, "id", None))
+            if _go_pick:
+                _mount_relay_resp = await _go_relay.serve_go_mount_relay(
+                    request, target.value, target.headers, media_type,
+                    hot_identity=_mount_hot_identity, base_url=_go_base)
+            if _mount_relay_resp is None:
+                _mount_relay_resp = await serve_mount_relay_async(
+                    target.value, request, target.headers, media_type,
+                    pt=_pt, hot_identity=_mount_hot_identity)
             _note_watch_activity(
                 request, user, item,
                 getattr(_mount_relay_resp, "status_code", None))
