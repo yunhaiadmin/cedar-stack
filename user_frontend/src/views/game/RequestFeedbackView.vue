@@ -48,7 +48,7 @@
              旧的电影/剧集追新工单仍在「我的请求」里可查，不丢类型。 -->
         <div class="rf-seg" role="group" aria-label="请求类型">
           <button
-            v-for="g in segGroups"
+            v-for="g in visibleSegGroups"
             :key="g.key"
             type="button"
             class="rf-seg__btn"
@@ -325,7 +325,7 @@ import RequestSubmitModal, { type SubmitWork } from '@/components/requests/Reque
 import TicketThread from '@/components/requests/TicketThread.vue'
 import WorkSearchResults from '@/components/requests/WorkSearchResults.vue'
 import {
-  mediaSeekApi, ticketApi,
+  fetchPluginStates, mediaSeekApi, pluginEnabled, ticketApi,
   type MediaSeekCandidate, type MediaSeekQuota, type MediaSeekRequest, type PlazaGroup, type Ticket,
 } from '@/api'
 import { imageAuthUrl } from '@/api/emby'
@@ -378,6 +378,12 @@ const segGroups: { key: SegGroup; label: string }[] = [
   { key: 'chase', label: '追新' },
   { key: 'feedback', label: '资源反馈' },
 ]
+/* 工单插件（aetrix.tickets）启停（G4）：禁用/卸载时「资源反馈」档
+   隐藏、「我的请求」不再拉工单（接口已断流）；状态未回前按启用处理 */
+const ticketsEnabled = ref(true)
+const visibleSegGroups = computed(() =>
+  ticketsEnabled.value ? segGroups : segGroups.filter((g) => g.key !== 'feedback'),
+)
 const feedbackCategories = [
   { value: 'emby', label: '播放卡住' },
   { value: 'account', label: '账号问题' },
@@ -655,9 +661,12 @@ async function loadMine(silent = false): Promise<void> {
   const seq = ++mineSeq
   if (!silent) { mineLoading.value = true; mineError.value = '' }
   try {
+    const states = await fetchPluginStates()
     const [seekRes, ticketRes] = await Promise.all([
       mediaSeekApi.getMyRequests(),
-      ticketApi.getMyTickets(),
+      pluginEnabled(states, 'aetrix.tickets')
+        ? ticketApi.getMyTickets()
+        : Promise.resolve([] as Ticket[]),
     ])
     if (seq !== mineSeq) return
     myRequests.value = seekRes.requests || []
@@ -842,6 +851,12 @@ watch(prefillQ, (q) => {
 watch(() => route.query, () => syncFromQuery())
 onMounted(() => {
   syncFromQuery()
+  void (async () => {
+    const states = await fetchPluginStates()
+    ticketsEnabled.value = pluginEnabled(states, 'aetrix.tickets')
+    /* 深链落到反馈档但工单已停用：回落到求片档，不留一个点不动的表单 */
+    if (!ticketsEnabled.value && segGroup.value === 'feedback') reqType.value = 'seek'
+  })()
   void loadMine()
   void loadPlaza()
 })
