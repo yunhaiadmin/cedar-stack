@@ -36,8 +36,9 @@ class TestFallbackLanguagesConstant:
         assert "MOVIEDB_FALLBACK_LANGUAGES" in content
         assert '"zh-CN"' in content or "'zh-CN'" in content
         assert "language_fallback_chain" in content
-        # 验证 search() 调用了 fallback
-        assert "for lang in language_fallback_chain():" in content
+        # 验证 search() 调用了 fallback（2026-11-29 起经 _search_chain
+        # 包装：显式库级语言打头，否则走 language_fallback_chain() 全局链）
+        assert "_search_chain(lang)" in content
 
 
 class TestPosterLanguageConstant:

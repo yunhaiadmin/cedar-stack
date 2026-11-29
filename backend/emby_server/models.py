@@ -90,6 +90,16 @@ class Library(Base):
     # 中继、Drive 与 CMS（无界）条目不读本开关（用户 2026-11-05 拍板）。
     # 不动门禁/签名，也不改 merged_into 等任何数据。
     direct_play = Column(Boolean, default=False)
+    # 库级元数据/海报语言（NovaEmby 借鉴第 2 项，2026-11-29 用户亲点）：
+    # NULL = 跟随全站（tmdb_preferred_language / tmdb_poster_language），
+    # 只有库里显式配了合法值才覆盖（解析单点在 tmdb 模块的
+    # preferred_language_for_library / poster_language_for_library）。
+    # 只影响今后新刮/补图，存量条目不回溯重刮。
+    metadata_language = Column(String(16))
+    poster_language = Column(String(16))
+    # 优先无文字海报（同上）：缺省关 = 现行行为（按 TMDB 返回序取图）；
+    # 开时补图优先挑无文字海报（iso_639_1 为空）做主海报。
+    poster_textless_first = Column(Boolean, default=False)
     # 库展示顺序（媒体库学习 L4）：Views / 发现页按 sort_order 排库。
     # 0 = 未设序：只有任一库 sort_order 非零时才参与排序，全部为 0 时
     # 查询逐字不变（见 api.user_views）；已设序的在前，未设序的排在

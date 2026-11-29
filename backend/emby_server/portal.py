@@ -1654,6 +1654,11 @@ class LibraryCreate(BaseModel):
     enable_merge: bool = False
     # 直出模式（N9-1）：缺省关；只管取流形态，Drive 条目不读
     direct_play: bool = False
+    # 库级元数据/海报语言（2026-11-29）：None = 跟随全站；只影响今后
+    # 新刮/补图，存量条目不回溯重刮。合法值在端点里校验，非法直接 400。
+    metadata_language: str | None = None
+    poster_language: str | None = None
+    poster_textless_first: bool = False
 
 
 class LibraryUpdate(BaseModel):
@@ -1684,6 +1689,11 @@ class LibraryUpdate(BaseModel):
     enable_merge: bool | None = None
     # 直出模式（N9-1）：不传 = 不修改
     direct_play: bool | None = None
+    # 库级元数据/海报语言（2026-11-29）：不传 = 不修改；显式传 null =
+    # 清空回 NULL（跟随全站）；无文字优先不传 = 不修改
+    metadata_language: str | None = None
+    poster_language: str | None = None
+    poster_textless_first: bool | None = None
 
 
 # ---- 动态媒体库（kind='dynamic'，2026-11-28）：规则本体走 JSON dict，
@@ -1990,6 +2000,11 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
             "enable_merge": bool(getattr(lib, "enable_merge", False)),
             # 直出模式（N9-1）：老库没值时按关处理（缺省方向与 merge_same 相反）
             "direct_play": bool(getattr(lib, "direct_play", False)),
+            # 库级元数据/海报语言（2026-11-29）：None = 跟随全站；
+            # 无文字优先老库没值时按关处理
+            "metadata_language": getattr(lib, "metadata_language", None),
+            "poster_language": getattr(lib, "poster_language", None),
+            "poster_textless_first": bool(getattr(lib, "poster_textless_first", False)),
             "account_115_id": getattr(lib, "account_115_id", None),
             "last_scan_at": lib.last_scan_at.isoformat() if lib.last_scan_at else None,
             # 最近一次扫描的结果：新增/更新/删除多少、哪些来源读不到、有没有异常
@@ -2160,6 +2175,22 @@ def refresh_dynamic_library(lib_id: int, staff: models.WebUser = Depends(require
             "dynamic": dyn.library_dynamic_payload(lib)}
 
 
+def _validate_library_languages(metadata_language, poster_language) -> None:
+    """库级语言合法性：None/空 = 跟随全站（放行）；给了值必须是对应
+    全局口径的合法集合成员，非法直接 400——不许把野值写进库再靠解析层
+    兜底（兜底只防手写 DB）。合法集合与 tmdb 模块同一份常量。"""
+    from backend.emby_server import tmdb as _tmdb_mod
+
+    if metadata_language and metadata_language not in _tmdb_mod.TMDB_LANGUAGE_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"元数据语言不合法: {metadata_language}（可选 {'/'.join(_tmdb_mod.TMDB_LANGUAGE_OPTIONS)}，或留空跟随全站）")
+    if poster_language and poster_language not in _tmdb_mod.TMDB_POSTER_LANGUAGE_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"海报语言不合法: {poster_language}（可选 {'/'.join(_tmdb_mod.TMDB_POSTER_LANGUAGE_OPTIONS)}，或留空跟随全站）")
+
+
 @admin_emby_router.post("/libraries")
 def create_library(req: LibraryCreate, staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db)):
     import uuid
@@ -2169,6 +2200,7 @@ def create_library(req: LibraryCreate, staff: models.WebUser = Depends(require_s
     if req.path_entries is not None:
         paths_field, backends_field = _library_path_payload(db, req.path_entries)
         req.paths = paths_field.split(",") if paths_field else []
+    _validate_library_languages(req.metadata_language, req.poster_language)
     if not req.paths and not req.mount_ids:
         raise HTTPException(status_code=400, detail="请至少配置一个路径或一个存储挂载")
     _validate_library_sources(db, req.paths, req.mount_ids)
@@ -2203,6 +2235,9 @@ def create_library(req: LibraryCreate, staff: models.WebUser = Depends(require_s
         merge_same=bool(req.merge_same),
         enable_merge=bool(req.enable_merge),
         direct_play=bool(req.direct_play),
+        metadata_language=(req.metadata_language or None),
+        poster_language=(req.poster_language or None),
+        poster_textless_first=bool(req.poster_textless_first),
     )
     db.add(lib)
     db.flush()  # 落 id，供新表行引用
@@ -2420,6 +2455,16 @@ def update_library(lib_id: int, req: LibraryUpdate, staff: models.WebUser = Depe
         # 直出只影响取流口的实时判定，不改任何列表/详情缓存形态，
         # 翻转不参与 _switch_changed 的缓存 bump（N9 盘点 §3.3 口径）
         lib.direct_play = bool(req.direct_play)
+    _validate_library_languages(
+        req.metadata_language if "metadata_language" in req.model_fields_set else None,
+        req.poster_language if "poster_language" in req.model_fields_set else None)
+    if "metadata_language" in req.model_fields_set:
+        # 显式传 null/空串 = 清空回 NULL（跟随全站）
+        lib.metadata_language = req.metadata_language or None
+    if "poster_language" in req.model_fields_set:
+        lib.poster_language = req.poster_language or None
+    if req.poster_textless_first is not None:
+        lib.poster_textless_first = bool(req.poster_textless_first)
     if "account_115_id" in req.model_fields_set:
         # 允许显式解绑（传 null）
         lib.account_115_id = req.account_115_id
@@ -2458,6 +2503,13 @@ def update_library(lib_id: int, req: LibraryUpdate, staff: models.WebUser = Depe
         from backend.emby_server import items_dedup_cache as _idc
         _idc.bump_library_item_versions(db, [lib.id], force=True)
     db.commit()
+    if ("metadata_language" in req.model_fields_set
+            or "poster_language" in req.model_fields_set
+            or req.poster_textless_first is not None):
+        # 库级语言改完立刻失效解析缓存（同进程即时生效，跨进程靠 TTL）
+        from backend.emby_server import tmdb as _tmdb_mod
+
+        _tmdb_mod.invalidate_library_language(lib.id)
     # 配置变更后需重新触发扫描才生效：扫描任务使用固定配置快照，
     # 所以旧路径不会被正在跑的任务继续扫描，新路径也不会被旧快照漏掉
     return {"success": True, "rescan_required": True}

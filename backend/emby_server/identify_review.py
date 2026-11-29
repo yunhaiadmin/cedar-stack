@@ -215,9 +215,11 @@ def requeue_item(db, item) -> None:
     db.flush()
     try:
         from backend.emby_server import tmdb_cache
-        from backend.emby_server.tmdb import preferred_language
+        from backend.emby_server.tmdb import preferred_language_for_library
         tmdb_cache.invalidate_search(
             item.name, getattr(item, "production_year", None),
-            item.item_type, preferred_language())
+            item.item_type,
+            preferred_language_for_library(
+                db, getattr(item, "library_id", None)))
     except Exception as exc:  # noqa: BLE001 — 缓存清理失败不影响重跑入队
         logger.debug("重跑识别：清理 TMDB 搜索缓存失败: %s", exc)

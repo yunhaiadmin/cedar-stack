@@ -4509,7 +4509,7 @@ def _nfo_work(ctx: "_ScanContext", scan_file: "ScanFile", kind: str) -> tuple:
 
 
 def _tmdb_work(need_search: bool, name: str, year, kind: str,
-               existing_id, want_details: bool) -> tuple:
+               existing_id, want_details: bool, lang=None) -> tuple:
     """在**同一个工作线程**里跑完这个条目需要的 TMDB 调用（搜索 → 详情）
 
     搜索与详情有先后依赖，所以不能拆到两个批次里；但条目之间可以并行——
@@ -4519,13 +4519,16 @@ def _tmdb_work(need_search: bool, name: str, year, kind: str,
     ``want_details`` 由调用方按「写库那一步会不会用详情」算好（新条目要补 IMDb Id 与别名、
     带补图标记的条目要重取图）；这里不再对每个命中都无条件拉一次详情。
     """
-    hit = _tmdb.tmdb_client.search(name, year, kind) if need_search else None
+    # lang 为 None（库未配语言）时不带 lang 参数调用，与库级语言
+    # 上线前的签名逐字一致；只有库真配了语言才带 lang
+    _extra = {"lang": lang} if lang else {}
+    hit = _tmdb.tmdb_client.search(name, year, kind, **_extra) if need_search else None
     details = None
     if hit:
         if want_details:
-            details = _tmdb.tmdb_client.details(str(hit.get("id")), kind)
+            details = _tmdb.tmdb_client.details(str(hit.get("id")), kind, **_extra)
     elif existing_id and want_details:
-        details = _tmdb.tmdb_client.details(str(existing_id), kind)
+        details = _tmdb.tmdb_client.details(str(existing_id), kind, **_extra)
     return hit, details
 
 
@@ -5408,6 +5411,9 @@ def _prepare_and_prefetch(db: Session, batch: list, ctx: "_ScanContext", pool) -
 
     # NFO 先取回（小文件 IO），再决定 TMDB 预取口径——搜索是扫描里最贵的网络调用，
     # 远端已有 NFO 刮削的条目直接跳过它（B 方案：TMDB 只在缺图/缺详情时调详情接口）。
+    # 库级元数据语言（2026-11-29）：本轮扫描的库配了库级语言就整轮用它
+    # 取 TMDB 文字，未配/非法回落全局（解析单点在 tmdb 模块，带缓存）。
+    _scan_lang = _tmdb.library_metadata_language_override(None, ctx.lib_id)
     for pending in prepared:
         if pending.skipped or pending.fast_skipped or pending.layered:
             continue
@@ -5455,7 +5461,7 @@ def _prepare_and_prefetch(db: Session, batch: list, ctx: "_ScanContext", pool) -
             if pool is not None and (need_search or want_details):
                 pending.tmdb = _submit(pool, 
                     _tmdb_work, need_search, pending.parsed["name"], pending.parsed["year"],
-                    kind, existing_id, want_details,
+                    kind, existing_id, want_details, lang=_scan_lang,
                 )
         else:  # episode：剧集级 NFO 的 TMDB 详情只补图，同一部剧一批只取一次
             series_id = (series_nfo_data or {}).get("tmdb_id")
@@ -5464,7 +5470,7 @@ def _prepare_and_prefetch(db: Session, batch: list, ctx: "_ScanContext", pool) -
                 s_item = ctx.series_items.get(pending.series_guid)
                 if pool is not None and (s_item is None or not (s_item.poster_path or s_item.primary_image_url)):
                     pending.series_tmdb = _submit(pool, 
-                        _tmdb_work, False, "", None, "series", str(series_id), True,
+                        _tmdb_work, False, "", None, "series", str(series_id), True, lang=_scan_lang,
                     )
             elif (not series_id and _tmdb.tmdb_client.configured
                     and pending.series_guid not in ctx.series_tmdb_searched):
@@ -5479,7 +5485,7 @@ def _prepare_and_prefetch(db: Session, batch: list, ctx: "_ScanContext", pool) -
                     ctx.series_tmdb_searched.add(pending.series_guid)  # 占位去重：跨批次不重复搜
                     pending.series_tmdb = _submit(pool, 
                         _tmdb_work, True, pending.parsed["name"],
-                        pending.parsed["year"], "series", None, True,
+                        pending.parsed["year"], "series", None, True, lang=_scan_lang,
                     )
 
     # 把这一批的 IO 结果**全部取回**，然后才把写库交给调用方。

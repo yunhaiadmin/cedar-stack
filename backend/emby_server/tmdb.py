@@ -113,20 +113,29 @@ _FALLBACK_MAX = env_int("TMDB_FALLBACK_MAX_LANGS", 2)
 TMDB_FALLBACK_MAX_LANGS = max(0, min(_FALLBACK_MAX, len(MOVIEDB_FALLBACK_LANGUAGES)))
 
 
-def language_fallback_chain(db=None) -> list[str]:
+def language_fallback_chain(db=None, preferred: str | None = None) -> list[str]:
     """TMDB 语言 fallback 链：首选语言打头，后跟备选（去重，深度受限）。
 
     对标 StrmAssistant ``LanguageUtility.MovieDbFallbackLanguages``。
     zh-CN 无结果时自动试 zh-TW/en-US 等，不直接放弃。
     """
-    preferred = preferred_language(db)
-    chain = [preferred]
+    # preferred 显式给了合法值（库级语言）就以它打头，否则走全局首选
+    head = preferred if preferred in TMDB_LANGUAGE_OPTIONS else preferred_language(db)
+    chain = [head]
     for lang in MOVIEDB_FALLBACK_LANGUAGES:
         if len(chain) > TMDB_FALLBACK_MAX_LANGS:
             break
         if lang not in chain:
             chain.append(lang)
     return chain
+
+
+def _search_chain(lang) -> list[str]:
+    """search() 用的语言链：显式 lang（库级覆盖）合法时以它打头，
+    否则走现行全局链（零参调用，口径逐字不变）。"""
+    if lang in TMDB_LANGUAGE_OPTIONS:
+        return language_fallback_chain(preferred=lang)
+    return language_fallback_chain()
 #
 # 旧实现把令牌桶放在 enrich_worker 里，**按条目**扣一个 token，而一个条目后面可能是
 # 0~6 个 HTTP（中文标题 4~5 个候选搜索，最贵）；于是“4/秒”实际上是 8~24 请求/秒，
@@ -1084,6 +1093,107 @@ def poster_language(db=None) -> str:
     return value
 
 
+# ---------------------------------------------------------------------------
+# 库级元数据/海报语言（NovaEmby 借鉴第 2 项，2026-11-29 用户亲点）
+#
+# emby_libraries.metadata_language / poster_language / poster_textless_first：
+# NULL/关 = 跟随全局（上面 preferred_language / poster_language 的现行口径，
+# 语义与默认值一律不动）；库里显式配了合法值才覆盖。解析结果进程内缓存
+# 30 秒（与 _LANGUAGE_CACHE 同口径），保存库设置时
+# invalidate_library_language() 立刻失效。只影响今后新刮/补图，存量不回溯。
+_LIBRARY_LANG_CACHE: dict = {}
+_LIBRARY_LANG_TTL_SEC = SETTINGS_TTL_SEC
+
+
+def library_language_settings(db=None, library_id=None) -> dict:
+    """读一个库的库级语言三项（原始值，未做合法性归一）。
+
+    库不存在 / 无库 / 读失败一律返回全空（＝跟随全局），绝不抛错——
+    刮削热路径不许被库设置读取拖垮。
+    """
+    empty = {"metadata_language": None, "poster_language": None,
+             "poster_textless_first": False}
+    if not library_id:
+        return dict(empty)
+    now = time.monotonic()
+    with _settings_lock:
+        hit = _LIBRARY_LANG_CACHE.get(library_id)
+        if hit and (now - hit["at"]) < _LIBRARY_LANG_TTL_SEC:
+            return dict(hit["value"])
+    value = dict(empty)
+    try:
+        from backend.emby_server import models as _em_models
+
+        def _read(session):
+            row = (session.query(_em_models.Library)
+                   .filter(_em_models.Library.id == library_id).first())
+            if row is None:
+                return dict(empty)
+            return {
+                "metadata_language": getattr(row, "metadata_language", None),
+                "poster_language": getattr(row, "poster_language", None),
+                "poster_textless_first": bool(
+                    getattr(row, "poster_textless_first", False)),
+            }
+
+        if db is None:
+            from backend.database import SessionLocal
+
+            session = SessionLocal()
+            try:
+                value = _read(session)
+            finally:
+                session.close()
+        else:
+            value = _read(db)
+    except Exception:  # noqa: BLE001 — 读不到就跟随全局
+        value = dict(empty)
+    with _settings_lock:
+        _LIBRARY_LANG_CACHE[library_id] = {"at": now, "value": dict(value)}
+    return value
+
+
+def invalidate_library_language(library_id=None) -> None:
+    """保存库级语言后立刻失效缓存（同进程即时生效，跨进程靠 TTL）。"""
+    with _settings_lock:
+        if library_id is None:
+            _LIBRARY_LANG_CACHE.clear()
+        else:
+            _LIBRARY_LANG_CACHE.pop(library_id, None)
+
+
+def preferred_language_for_library(db=None, library_id=None) -> str:
+    """条目所属库的元数据语言：库级合法值优先，否则回落全局。"""
+    raw = (library_language_settings(db, library_id)["metadata_language"] or "").strip()
+    if raw in TMDB_LANGUAGE_OPTIONS:
+        return raw
+    # db 未给时按无参口径调全局函数（它内部自开短会话，语义相同）
+    return preferred_language(db) if db is not None else preferred_language()
+
+
+def library_metadata_language_override(db=None, library_id=None) -> str | None:
+    """库里显式配的合法元数据语言；没配/非法返回 None（＝跟随全局）。
+
+    调用方据此决定要不要给客户端调用带 lang 参数：None 时按旧签名
+    调用，整条链与库级语言上线前逐字一致。
+    """
+    raw = (library_language_settings(db, library_id)["metadata_language"] or "").strip()
+    return raw if raw in TMDB_LANGUAGE_OPTIONS else None
+
+
+def poster_language_for_library(db=None, library_id=None) -> str:
+    """条目所属库的海报语言：库级合法值优先，否则回落全局。"""
+    raw = (library_language_settings(db, library_id)["poster_language"] or "").strip()
+    if raw in TMDB_POSTER_LANGUAGE_OPTIONS:
+        return raw
+    return poster_language(db) if db is not None else poster_language()
+
+
+def library_poster_textless_first(db=None, library_id=None) -> bool:
+    """条目所属库是否开了「优先无文字海报」（缺省关 = 现行行为）。"""
+    return bool(library_language_settings(db, library_id)["poster_textless_first"])
+
+
 def tmdb_text_fill_only(db=None) -> bool:
     """批2：TMDB 文字字段是否只填空、不覆盖（默认 True=新行为）。
 
@@ -1998,7 +2108,7 @@ class TmdbClient:
             raise TmdbTransientError(f"TMDB 搜索响应异常（无 results 数组）: {query}")
 
     def search(self, name: str, year: Optional[int], kind: str,
-               loose_ok: bool = False) -> Optional[dict]:
+               loose_ok: bool = False, lang: Optional[str] = None) -> Optional[dict]:
         """智能搜索：清洗查询 → 多候选 → 置信度校验，只返回高置信命中。
 
         无高置信命中时返回 None（调用方按既有口径记 last_scraped_at，
@@ -2049,7 +2159,7 @@ class TmdbClient:
         # 外层：语言 fallback 链；内层：查询候选
         # 首选语言先走完所有候选，无命中才换语言（省请求）
         _first_lang = True
-        for lang in language_fallback_chain():
+        for chain_lang in _search_chain(lang):
             best = None  # (tier, rank, hit)：跨候选、跨结果取全局最可信
             transient: Optional[Exception] = None
             for query, fuzzy_ok in _cands(name, year):
@@ -2062,7 +2172,7 @@ class TmdbClient:
                     progress.note_stage("tmdb_search_short")
                     break
                 try:
-                    results = self._search_raw(query, year, kind, lang=lang)
+                    results = self._search_raw(query, year, kind, lang=chain_lang)
                 except TmdbTransientError as exc:
                     # 瞬态失败只记不吞：一个候选都没拿到真实响应时整次上抛，
                     # 条目走补全退避重试（吞成 None 会被写成终态 none）
@@ -2141,7 +2251,8 @@ class TmdbClient:
                     continue
                 fetched += 1
                 try:
-                    det = self.details(str(hid), kind)
+                    det = self.details(str(hid), kind,
+                                       **({"lang": lang} if lang else {}))
                 except Exception:  # noqa: BLE001 — 补拉失败不改变全灭结论
                     continue
                 if not isinstance(det, dict) \
@@ -2215,7 +2326,8 @@ class TmdbClient:
             })
         return out
 
-    def details(self, tmdb_id: str, kind: str) -> Optional[dict]:
+    def details(self, tmdb_id: str, kind: str,
+                lang: Optional[str] = None) -> Optional[dict]:
         """详情（补 IMDb Id 与多别名）——只在条目缺这两项时调用。
 
         两级缓存同 ``_search_raw``（L1 300 秒 → L2 磁盘 30 天，按 id 键；
@@ -2231,7 +2343,9 @@ class TmdbClient:
         （200 无 id）一律不落标记。
         """
         endpoint = "tv" if kind == "series" else "movie"
-        lang = preferred_language()
+        # lang 显式给了合法值（库级语言）就用它取数与组织缓存键，
+        # 否则走全局首选——不传 lang 时行为逐字不变
+        lang = lang if lang in TMDB_LANGUAGE_OPTIONS else preferred_language()
         key = ("details", endpoint, str(tmdb_id), lang)
         cached = self._cache_get(key)
         if cached is not _MISS and _has_credits(cached):
@@ -2276,7 +2390,8 @@ class TmdbClient:
             self._cache_put(key, data)
             return data
 
-    def aggregate_credits(self, tmdb_id: str) -> Optional[dict]:
+    def aggregate_credits(self, tmdb_id: str,
+                          lang: Optional[str] = None) -> Optional[dict]:
         """剧集全剧演员表（``GET /tv/{id}/aggregate_credits``）。
 
         TMDB 对不少剧集只在这里给演员表、plain 详情的 credits.cast
@@ -2291,7 +2406,7 @@ class TmdbClient:
         口径，只认真实 404）；瞬态照旧抛 ``TmdbTransientError``，
         绝不吞成空结果落缓存。
         """
-        lang = preferred_language()
+        lang = lang if lang in TMDB_LANGUAGE_OPTIONS else preferred_language()
         tid = str(tmdb_id)
         key = ("aggregate_credits", "tv", tid, lang)
         cached = self._cache_get(key)
@@ -2331,7 +2446,8 @@ class TmdbClient:
             self._cache_put(key, data)
             return data
 
-    def season_poster(self, tmdb_id: str, season_number: int) -> Optional[str]:
+    def season_poster(self, tmdb_id: str, season_number: int,
+                      lang: Optional[str] = None) -> Optional[str]:
         """TMDB 季海报（``GET /tv/{id}/season/{n}`` 的 ``poster_path``）
 
         返回完整图片 URL；该季无独立海报（``poster_path`` 为空）或 TMDB
@@ -2348,21 +2464,26 @@ class TmdbClient:
             return None
         if not tid:
             return None
+        # lang 只在显式传合法值（库级语言）时进缓存键；默认路径的
+        # L1/L2 键与请求口径逐字不变
+        use_lang = lang if lang in TMDB_LANGUAGE_OPTIONS else None
         key = ("season_poster", "tv", tid, sn)
+        if use_lang is not None:
+            key = key + (use_lang,)
         cached = self._cache_get(key)
         if cached is not _MISS:
             return cached or None
-        hit, data = tmdb_cache.load_details("tv_season", f"{tid}:{sn}", "")
+        hit, data = tmdb_cache.load_details("tv_season", f"{tid}:{sn}", use_lang or "")
         if hit and isinstance(data, dict) and data.get("id") is not None:
             url = _season_poster_url(data)
             self._cache_put(key, url)
             return url
         # 404/401 按阴性处理返回 None（_get 口径）；5xx/网络问题上抛瞬态
         data = self._get(f"/tv/{tid}/season/{sn}",
-                         {"language": preferred_language()})
+                         {"language": use_lang or preferred_language()})
         if isinstance(data, dict) and data.get("id") is not None:
             # 真实季载荷必带 id：错误体不写 L2（与 details 同理）
-            tmdb_cache.save_details("tv_season", f"{tid}:{sn}", data, "", raw=data)
+            tmdb_cache.save_details("tv_season", f"{tid}:{sn}", data, use_lang or "", raw=data)
         url = _season_poster_url(data) if data else None
         self._cache_put(key, url)
         return url
@@ -2389,10 +2510,12 @@ class TmdbClient:
         results = {}
         transient_indices = set()
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-            future_to_index = {
-                executor.submit(self.search, name, year, kind): index
-                for index, (name, year, kind) in enumerate(queries)
-            }
+            future_to_index = {}
+            for index, q in enumerate(queries):
+                # 元组第 4 位是可选的库级语言（旧 3 元组调用零影响）
+                future_to_index[executor.submit(
+                    self.search, q[0], q[1], q[2],
+                    lang=(q[3] if len(q) > 3 else None))] = index
             for future in concurrent.futures.as_completed(future_to_index):
                 index = future_to_index[future]
                 try:
@@ -2430,10 +2553,12 @@ class TmdbClient:
         results = {}
         transient_indices = set()
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-            future_to_index = {
-                executor.submit(self.details, tid, kind): index
-                for index, (tid, kind) in enumerate(ids)
-            }
+            future_to_index = {}
+            for index, e in enumerate(ids):
+                # 元组第 3 位是可选的库级语言（旧 2 元组调用零影响）
+                future_to_index[executor.submit(
+                    self.details, e[0], e[1],
+                    lang=(e[2] if len(e) > 2 else None))] = index
             for future in concurrent.futures.as_completed(future_to_index):
                 index = future_to_index[future]
                 try:
@@ -2451,16 +2576,20 @@ class TmdbClient:
             return results, transient_indices
         return results
 
-    def credits(self, tmdb_id: str, kind: str) -> list[dict]:
+    def credits(self, tmdb_id: str, kind: str,
+                lang: Optional[str] = None) -> list[dict]:
         """前 10 演员（``cast_list`` 口径：name / role / image / sort_order）。
 
         复用 ``details()`` 的 ``append_to_response=credits``——**不新增请求**，
         也不新增限流器（``details`` 里那次 ``_get`` 已经过了令牌桶）。
         """
-        return cast_list(self.details(str(tmdb_id), kind))
+        return cast_list(self.details(str(tmdb_id), kind,
+                                      **({"lang": lang} if lang else {})))
 
     def images_with_language(self, tmdb_id: str, kind: str,
-                             image_lang: Optional[str] = None) -> Optional[dict]:
+                             image_lang: Optional[str] = None,
+                             poster_pref: Optional[str] = None,
+                             textless_first: bool = False) -> Optional[dict]:
         """按语言偏好取图片（对标 StrmAssistant #10 原语言海报）。
 
         image_lang：None 则按 ``poster_language()`` 配置决定：
@@ -2471,10 +2600,18 @@ class TmdbClient:
         磁盘缓存 30 天（同 details 口径）：同 tmdb_id 不重复打 TMDB。
         """
         if image_lang is None:
-            pref = poster_language()
+            # poster_pref 是调用方按条目所属库解析好的海报语言（库级优先），
+            # 给了就用它替代全局 poster_language()；不给 = 现行全局口径
+            pref = poster_pref if poster_pref in TMDB_POSTER_LANGUAGE_OPTIONS \
+                else poster_language()
             if pref == "system":
-                return None
-            image_lang = "en,null" if pref == "original" else "zh-CN,null"
+                if not textless_first:
+                    return None
+                # 无文字优先：跟随系统口径下也要单独取一次无文字海报，
+                # 否则手里根本没有无文字候选可挑
+                image_lang = "null"
+            else:
+                image_lang = "en,null" if pref == "original" else "zh-CN,null"
         endpoint = "tv" if kind == "series" else "movie"
         # 先读缓存（键含语言维度）
         try:
@@ -2497,7 +2634,8 @@ class TmdbClient:
                 pass
         return data
 
-    def season_episodes(self, tmdb_id: str, season_number: int) -> Optional[list]:
+    def season_episodes(self, tmdb_id: str, season_number: int,
+                        lang: Optional[str] = None) -> Optional[list]:
         """获取某季所有集的信息（标题/简介/剧照）。
 
         走 `GET /tv/{tv_id}/season/{season_number}`，一次请求拿整季，
@@ -2514,7 +2652,7 @@ class TmdbClient:
             season_no = int(season_number)
         except (TypeError, ValueError):
             return None
-        lang = preferred_language()
+        lang = lang if lang in TMDB_LANGUAGE_OPTIONS else preferred_language()
         key = ("season_episodes", str(tmdb_id), str(season_no), lang)
         cached = self._cache_get(key)
         if cached is not _MISS:
@@ -2560,7 +2698,8 @@ class TmdbClient:
                 f"TMDB 季接口响应异常（无 episodes 数组）: tv={tmdb_id} season={season_no}")
 
     def find_episode(self, tmdb_id: str, season_number: int,
-                     episode_number: int) -> Optional[dict]:
+                     episode_number: int,
+                     lang: Optional[str] = None) -> Optional[dict]:
         """在某季里找指定集的数据（标题/简介/剧照）。
 
         找不到返回 None（TMDB 没这集，或 404/未配置）；季接口返回错误载荷
@@ -2570,7 +2709,8 @@ class TmdbClient:
             ep_no = int(episode_number)
         except (TypeError, ValueError):
             return None
-        episodes = self.season_episodes(str(tmdb_id), season_number)
+        episodes = self.season_episodes(
+            str(tmdb_id), season_number, **({"lang": lang} if lang else {}))
         if not episodes:
             return None
         for ep in episodes:
@@ -2646,7 +2786,8 @@ class TmdbClient:
             result["still_path"] = still
         return result
 
-    def find_by_imdb(self, imdb_id: str) -> Optional[dict]:
+    def find_by_imdb(self, imdb_id: str,
+                     lang: Optional[str] = None) -> Optional[dict]:
         """按 IMDb ID 反查 TMDB（GET /find/{external_id}?external_source=imdb_id）。
 
         手动识别时管理员手头常只有 IMDb 链接（tt 开头）；先换算成 TMDB ID 再走
@@ -2656,7 +2797,8 @@ class TmdbClient:
         iid = (imdb_id or "").strip()
         if not iid:
             return None
-        key = ("find", "imdb", iid, preferred_language())
+        key = ("find", "imdb", iid,
+               lang if lang in TMDB_LANGUAGE_OPTIONS else preferred_language())
         cached = self._cache_get(key)
         if cached is not _MISS:
             return cached
@@ -2668,7 +2810,9 @@ class TmdbClient:
         """补齐 imdb_id 与 aliases（中英文/繁简多别名搜索的基础）"""
         if not item.tmdb_id or (item.imdb_id and item.aliases):
             return
-        data = self.details(str(item.tmdb_id), kind)
+        data = self.details(str(item.tmdb_id), kind,
+                            lang=preferred_language_for_library(
+                                None, getattr(item, "library_id", None)))
         if not data:
             return
         self.apply_details(item, data)
@@ -2765,13 +2909,18 @@ class TmdbClient:
         """
         if not item.tmdb_id:
             return False
-        data = self.details(str(item.tmdb_id), kind)
+        _lib_id = getattr(item, "library_id", None)
+        data = self.details(str(item.tmdb_id), kind,
+                            lang=preferred_language_for_library(None, _lib_id))
         # 修复路径同样是「先落盘再落字段」：写库阶段不发 HTTP（见 _set_image）
         image_store.prewarm(url for _kind, url in image_specs(data))
-        return self.apply_images(item, data)
+        return self.apply_images(
+            item, data,
+            textless_first=library_poster_textless_first(None, _lib_id))
 
     def apply_images(self, item: emby_models.MediaItem, data: dict,
-                     images_lang: Optional[dict] = None) -> bool:
+                     images_lang: Optional[dict] = None,
+                     textless_first: bool = False) -> bool:
         """把详情接口里的图片落到条目上（返回是否拿到图）
 
         images_lang：images_with_language() 预取的语言偏好图片（IO 阶段取，
@@ -2785,8 +2934,9 @@ class TmdbClient:
             posters = [p for p in (images_lang.get("posters") or [])
                        if isinstance(p, dict) and p.get("file_path")]
             if posters:
+                picked = pick_primary_poster(posters, textless_first)
                 base = image_base()
-                lang_poster = f"{base}/w500{posters[0]['file_path']}"
+                lang_poster = f"{base}/w500{picked['file_path']}"
                 specs = [("Primary", lang_poster)] + [
                     s for s in specs if s[0] != "Primary"
                 ]
@@ -2856,6 +3006,23 @@ class TmdbClient:
             )
         # 搜索命中里就有 first_air_date / release_date：年份与首播日期只补缺项
         _fill_air_dates(item, hit)
+
+
+def pick_primary_poster(posters: list, textless_first: bool):
+    """从海报候选里挑主海报。
+
+    textless_first 关（缺省）＝现行行为：原样取第一张。开时把无文字
+    海报（TMDB 的 iso_639_1 为空）稳定排到最前再取第一张——同类之间
+    保持 TMDB 返回序，不打乱原有排序口径。空列表返回 None。
+    """
+    if not posters:
+        return None
+    if not textless_first:
+        return posters[0]
+    for poster in posters:
+        if isinstance(poster, dict) and not poster.get("iso_639_1"):
+            return poster
+    return posters[0]
 
 
 tmdb_client = TmdbClient()  # 进程级单例：一次扫描里的预热与写库共用同一份缓存与连接池
