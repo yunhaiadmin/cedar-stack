@@ -415,6 +415,11 @@ class MediaItem(Base):
     backdrop_path = Column(String(1024))
     primary_image_url = Column(String(1024))  # TMDB 刮削到的远程图
     backdrop_image_url = Column(String(1024))
+    # Primary 图来源标记（2026-11-29，截图补剧照）：screenshot=后台从
+    # 视频截帧补的图；NULL=未标记（刮削/旁挂等既有来源不写本列）。
+    # 与库封面 render/uploaded 的来源区分同一路数，供将来出图与
+    # 巡检区分「真剧照」与「截帧占位」。老库由 _auto_migrate 补列。
+    primary_image_source = Column(String(20))
     # BlurHash 占位（落盘时由 blurhash_util 从本地文件算出，随列表
     # 接口下发，前端/EA 客户端在真图加载前渲染模糊占位）。NULL = 还
     # 没算（janitor 的 blurhash_patrol 会补），与「无图」靠 poster_path
@@ -3239,5 +3244,28 @@ class SearchTermOverride(Base):
     mode = Column(String(10), nullable=False, default="pin")  # pin / block
     # 置顶区内顺序（越小越前）；block 行不用，恒 0
     pin_order = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class EpisodeStillAttempt(Base):
+    """截图补剧照尝试台账（NovaEmby 借鉴 3，2026-11-29）。
+
+    一行 = 一部单集被截图补图尝试过的记录：attempts=已尝试次数
+    （上限 2：首试＋1 次隔日重试）、status=done/failed/given_up、
+    last_attempt_at 兼作「每晚上限」的当日消耗计数（每条每天最多
+    尝试一次，故当日行数即当日尝试数）。条目删了行成孤行无害
+    （候选查询从条目侧出发，孤行永不命中）。新表由 init_db 的
+    create_all 建出，不走 _auto_migrate（照 MediaItemArtworkOverride
+    先例）。
+    """
+
+    __tablename__ = "emby_episode_still_attempts"
+
+    item_id = Column(Integer, primary_key=True)
+    attempts = Column(Integer, default=0)
+    status = Column(String(20), default="failed")  # done / failed / given_up
+    last_attempt_at = Column(DateTime)
+    last_error = Column(String(255))
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

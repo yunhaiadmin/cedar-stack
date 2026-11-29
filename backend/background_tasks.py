@@ -197,6 +197,11 @@ def _start_transfer_variant():
     return True  # 旧块无条件记 started
 
 
+def _start_episode_still():
+    from backend.emby_server import episode_still_worker
+    return episode_still_worker.start()
+
+
 def _start_plugins():
     from backend.plugins.host import host as plugin_host
     plugin_host.bootstrap(start_tasks=True)
@@ -297,6 +302,9 @@ TASK_SPECS = [
     TaskSpec("transfer_variant", (_W,), _start_transfer_variant,
              started_log="✅ 转存变体守护已启动（总闸关时空转不发请求）",
              failed_log="启动转存变体守护失败（可忽略）: %s"),
+    TaskSpec("episode_still_worker", (_W,), _start_episode_still,
+             started_log="✅ 截图补剧照 worker 已启动",
+             failed_log="启动截图补剧照 worker 失败（可忽略）: %s"),
     TaskSpec("plugins_host", (_W,), _start_plugins),
 ]
 
