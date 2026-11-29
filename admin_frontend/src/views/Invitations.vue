@@ -59,6 +59,8 @@ const loading = ref(false)
 /** 邀请记录读取失败：给出可重试的错误态，而不是假装「暂无邀请记录」 */
 const invError = ref(false)
 const stats = ref<EconomyStats | null>(null)
+/** 四签（改版批 1）：邀请码 / 邀请记录 / 推广者 / 策略与返利（原锚点导航改为标签页） */
+const activeTab = ref<'codes' | 'records' | 'promoters' | 'policy'>('codes')
 
 // ===== 邀请记录 =====
 const invitations = ref<InvitationRow[]>([])
@@ -96,13 +98,29 @@ const inviteTotal = computed(() => invitations.value.length)
 /** 推广者下钻过滤：非空时邀请记录只看这个邀请人的（后端 inviter_id 过滤） */
 const recordsInviter = ref<{ id: number; username: string } | null>(null)
 const recordsTotal = ref(0)
+/** 邀请记录分页（改版批 1）：后端 /economy/invitations 只有 limit、没有 offset，
+ * 一次取最新 200 条，前端按 20 条一页翻；超过 200 条的在表头明示（真·服务端
+ * 分页须后端补 offset 参数，不在本批前端范围内）。 */
+const recordsPage = ref(1)
+const RECORDS_PAGE_SIZE = 20
+const pagedInvitations = computed(() =>
+  invitations.value.slice(
+    (recordsPage.value - 1) * RECORDS_PAGE_SIZE,
+    recordsPage.value * RECORDS_PAGE_SIZE,
+  ),
+)
+const recordsMeta = computed(() =>
+  recordsTotal.value > 200
+    ? `共 ${recordsTotal.value} 条 · 仅展示最新 200 条`
+    : `共 ${recordsTotal.value} 条`,
+)
 
 async function loadRecords() {
   loading.value = true
   invError.value = false
   try {
     const inv = await fetchInvitations({
-      limit: 100,
+      limit: 200,
       inviter_id: recordsInviter.value?.id,
     }).catch(() => null)
     if (inv) {
@@ -116,10 +134,22 @@ async function loadRecords() {
   }
 }
 
+function onRecordsPageChange(p: number) {
+  recordsPage.value = p
+}
+
 function clearRecordsFilter() {
   recordsInviter.value = null
+  recordsPage.value = 1
   loadRecords()
 }
+
+/** 下钻过滤的 chip（FilterBar 口径）：只反映已提交的推广者过滤 */
+const appliedRecordsFilters = computed<AppliedFilter[]>(() =>
+  recordsInviter.value
+    ? [{ key: 'inviter', label: '推广者', text: recordsInviter.value.username }]
+    : [],
+)
 
 /** 邀请记录 + 经济总览：与流水的翻页 / 类型筛选无关，不随翻页重复请求 */
 async function loadOverview() {
@@ -153,6 +183,7 @@ const codesTotal = ref(0)
 const invColumns: DataColumn[] = [
   { key: 'code', label: '邀请码', width: 130, mobile: 'title' },
   { key: 'owner_username', label: '归属', width: 120 },
+  { key: 'batch', label: '批次', width: 150 },
   { key: 'use_count', label: '使用情况', width: 120 },
   { key: 'state_label', label: '状态', width: 90 },
   { key: 'expires_at', label: '有效期', width: 150 },
@@ -162,6 +193,10 @@ const invColumns: DataColumn[] = [
   { key: 'actions', label: '操作', width: 150 },
 ]
 
+/** 按批筛选：点表里某行的批次名进入（后端 batch_id 精确匹配） */
+const invBatchId = ref('')
+const invBatchName = ref('')
+
 async function loadCodes() {
   invLoading.value = true
   codesError.value = false
@@ -169,6 +204,7 @@ async function loadCodes() {
     const res = await fetchInvitationCodes({
       keyword: invKeyword.value || undefined,
       state: invState.value || undefined,
+      batch_id: invBatchId.value || undefined,
       limit: CODES_PAGE_SIZE,
       offset: (codesPage.value - 1) * CODES_PAGE_SIZE,
     })
@@ -215,10 +251,20 @@ function onCodesPageChange(p: number) {
   void loadCodes()
 }
 
+/** 点某行的批次名：只看这一批码 */
+function filterByInvBatch(row: InvitationCodeRow) {
+  if (!row.batch_id) return
+  invBatchId.value = row.batch_id
+  invBatchName.value = row.batch_name || row.batch_id.slice(0, 8)
+  onCodesFilter()
+}
+
 /** v2.59 空状态"清除筛选"：清空邀请码筛选条件 */
 function clearCodesFilters() {
   invKeyword.value = ''
   invState.value = ''
+  invBatchId.value = ''
+  invBatchName.value = ''
   onCodesFilter()
 }
 
@@ -248,6 +294,9 @@ const appliedInvFilters = computed<AppliedFilter[]>(() => {
     const st = invStates.value.find((s) => s.value === invState.value)
     items.push({ key: 'state', label: '状态', text: st?.label ?? invState.value })
   }
+  if (invBatchId.value) {
+    items.push({ key: 'batch', label: '批次', text: invBatchName.value })
+  }
   return items
 })
 
@@ -260,6 +309,7 @@ function onInvFilterChange(key: string, value: string) {
 function removeInvFilterChip(key: string) {
   if (key === 'keyword') invKeyword.value = ''
   else if (key === 'state') invState.value = ''
+  else if (key === 'batch') { invBatchId.value = ''; invBatchName.value = '' }
   else return
   onCodesFilter()
 }
@@ -294,7 +344,43 @@ async function bulkRevokeCodes() {
 const genVisible = ref(false)
 const genLoading = ref(false)
 const genFormRef = ref<FormInstance>()
-const genForm = ref({ owner_user_id: null as number | null, count: 5, max_uses: 100, expires_days: 0, whitelist: '' })
+const genForm = ref({
+  owner_user_id: null as number | null,
+  count: 5,
+  max_uses: 100,
+  expires_days: 0,
+  whitelist: '',
+  /** 批次命名（2026-11-29 字段对齐）：整批共用 batch_id，留空 = 不命名 */
+  batch_name: '',
+})
+/** 生成结果（改版批 1）：一次生成的结果当场给复制 + 导出，不再只弹一句成功 */
+const genResultVisible = ref(false)
+const genResult = ref<{ batch_id: string | null; batch_name: string | null; codes: string[] }>({
+  batch_id: null,
+  batch_name: null,
+  codes: [],
+})
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('浏览器不允许写入剪贴板，请手动选中复制')
+  }
+}
+
+function downloadGenResult() {
+  const blob = new Blob([`${genResult.value.codes.join('\n')}\n`], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = genResult.value.batch_name
+    ? `邀请码-${genResult.value.batch_name}.txt`
+    : '邀请码.txt'
+  a.click()
+  URL.revokeObjectURL(url)
+}
 const genRules: FormRules = {
   owner_user_id: [{ required: true, message: '请选择归属用户', trigger: 'change' }],
   count: [
@@ -309,7 +395,7 @@ const genOwner = computed(() =>
 )
 
 async function openGen() {
-  genForm.value = { owner_user_id: null, count: 5, max_uses: 100, expires_days: 0, whitelist: '' }
+  genForm.value = { owner_user_id: null, count: 5, max_uses: 100, expires_days: 0, whitelist: '', batch_name: '' }
   genVisible.value = true
   if (!userOptions.value.length) await searchUsers('')
 }
@@ -329,9 +415,16 @@ async function handleGen() {
       max_uses: genForm.value.max_uses,
       expires_days: genForm.value.expires_days,
       whitelist: genForm.value.whitelist,
+      batch_name: genForm.value.batch_name || undefined,
     })
+    genResult.value = {
+      batch_id: res.batch_id ?? null,
+      batch_name: res.batch_name ?? genForm.value.batch_name ?? null,
+      codes: res.codes.map((c) => c.code),
+    }
     ElMessage.success(res.message)
     genVisible.value = false
+    genResultVisible.value = true
     await loadCodes()
   } catch {
     /* 拦截器已提示 */
@@ -582,10 +675,53 @@ function onPromoterPage(page: number) {
   loadPromoters()
 }
 
+/** 推广者筛选走 FilterBar（改版批 1 · 统一标准第 4 条）：搜索 submit 模式，
+ * 排序 / 顺序是下拉；chips 只反映已提交的关键词。 */
+const promoterFilterConfigs = computed<FilterConfig[]>(() => [
+  {
+    key: 'sort', label: '排序', type: 'select', value: promoterSort.value, placeholder: '排序',
+    options: [
+      { value: 'total_paid', label: '累计付费' },
+      { value: 'rebate_total', label: '返利合计' },
+      { value: 'invited_count', label: '邀请人数' },
+      { value: 'paid_invitees', label: '付费人数' },
+    ],
+  },
+  {
+    key: 'order', label: '顺序', type: 'select', value: promoterOrder.value, placeholder: '顺序',
+    options: [
+      { value: 'desc', label: '从高到低' },
+      { value: 'asc', label: '从低到高' },
+    ],
+  },
+])
+const appliedPromoterFilters = computed<AppliedFilter[]>(() =>
+  promoterSearch.value ? [{ key: 'keyword', label: '关键词', text: promoterSearch.value }] : [],
+)
+
+function onPromoterFilterChange(key: string, value: string) {
+  if (key === 'sort') promoterSort.value = value
+  else if (key === 'order') promoterOrder.value = value as 'desc' | 'asc'
+  else return
+  onPromoterQuery()
+}
+
+function removePromoterChip(key: string) {
+  if (key !== 'keyword') return
+  promoterSearch.value = ''
+  onPromoterQuery()
+}
+
+function clearPromoterFilters() {
+  promoterSearch.value = ''
+  onPromoterQuery()
+}
+
 function viewPromoterRecords(row: InvitePromoterRow) {
   recordsInviter.value = { id: row.user_id, username: row.username }
+  recordsPage.value = 1
   loadRecords()
-  document.querySelector('#invite-records')?.scrollIntoView({ behavior: 'smooth' })
+  activeTab.value = 'records'
 }
 
 async function exportPromoters() {
@@ -812,7 +948,7 @@ onMounted(reloadAll)
 
     <section class="stat-row" aria-label="邀请概况">
       <StatTile label="累计邀请关系" :value="stats?.invitations ?? '—'" :icon="UserPlus" />
-      <StatTile label="本页邀请记录" :value="inviteTotal" :icon="Gift" hint="最新 100 条" />
+      <StatTile label="本页邀请记录" :value="inviteTotal" :icon="Gift" hint="最新 200 条" />
       <StatTile label="已付费好友" :value="conversionText" :icon="TrendingUp" hint="付费转化（人数 · 比例）" />
       <StatTile label="返利已入账" :value="moneyOverview ? `$${moneyOverview.rebate.credited}` : '—'" :icon="Coins" />
       <StatTile
@@ -823,18 +959,11 @@ onMounted(reloadAll)
       />
     </section>
 
-    <!-- 页内锚点导航：5 个区块太长，点一下直达 -->
-    <nav class="invite-anchors" aria-label="本页导航">
-      <a href="#invite-codes">邀请码</a>
-      <a href="#invite-records">邀请记录</a>
-      <a href="#invite-promoters">推广者</a>
-      <a href="#invite-promo">推广奖励</a>
-      <a href="#invite-rebate">返利与福利</a>
-    </nav>
-
+    <!-- 四签（改版批 1）：邀请码 / 邀请记录 / 推广者 / 策略与返利（原锚点导航改为标签页） -->
+    <el-tabs v-model="activeTab">
+      <el-tab-pane label="邀请码" name="codes">
     <!-- 邀请码管理（v2.44.0）：筛选在左、批量生成在右 -->
     <SectionCard
-      id="invite-codes"
       title="邀请码"
       :icon="QrCode"
       :meta="`共 ${invSummary.total ?? 0} 张 · 可用 ${invSummary.active ?? 0} · 已用 ${invSummary.uses ?? 0} 次`"
@@ -860,7 +989,8 @@ onMounted(reloadAll)
           @clear="clearCodesFilters"
         />
         <div class="view-toolbar__actions">
-          <el-button type="primary" :icon="Plus" @click="openGen">批量生成</el-button>
+          <!-- 本页唯一关键 CTA（改版批 0）：48px 彩虹环 -->
+          <el-button type="primary" size="large" class="ax-key-cta" :icon="Plus" @click="openGen">批量生成</el-button>
         </div>
       </div>
 
@@ -892,6 +1022,18 @@ onMounted(reloadAll)
         <template #cell-owner_username="{ row }">
           <span class="user-name">{{ row.owner_username }}</span>
         </template>
+        <template #cell-batch="{ row }">
+          <button
+            v-if="row.batch_id"
+            type="button"
+            class="batch-link"
+            title="只看这一批"
+            @click="filterByInvBatch(row)"
+          >
+            {{ row.batch_name || row.batch_id.slice(0, 8) }}
+          </button>
+          <span v-else class="faint">—</span>
+        </template>
         <template #cell-use_count="{ row }"><span class="num">{{ usesText(row) }}</span></template>
         <template #cell-state_label="{ row }">
           <span class="au-badge" :class="codeBadge(row.state)">{{ row.state_label }}</span>
@@ -912,20 +1054,35 @@ onMounted(reloadAll)
         </template>
       </DataTable>
     </SectionCard>
+      </el-tab-pane>
 
+      <el-tab-pane label="邀请记录" name="records">
     <!-- 邀请记录 -->
-      <SectionCard id="invite-records" title="邀请记录" :icon="UserPlus" :meta="`最新 ${invitations.length} 条`" flush>
-        <div v-if="recordsInviter" class="promo-policy">
-          <div class="promo-active-line">
-            <span class="au-badge au-badge-info">下钻中</span>
-            <span>只看推广者「{{ recordsInviter.username }}」的邀请记录（共 {{ recordsTotal }} 条）</span>
-            <el-button size="small" @click="clearRecordsFilter">清除过滤</el-button>
-          </div>
+      <SectionCard title="邀请记录" :icon="UserPlus" :meta="recordsMeta" flush>
+        <!-- 下钻过滤走 FilterBar 的 chip（改版批 1）：推广者页「明细」点过来时只看他 -->
+        <div v-if="recordsInviter" class="view-toolbar">
+          <FilterBar
+            :applied-filters="appliedRecordsFilters"
+            :show-count="true"
+            :count="recordsTotal"
+            count-label="条"
+            @remove-chip="clearRecordsFilter"
+            @clear="clearRecordsFilter"
+          />
         </div>
         <EmptyState v-if="invError && !invitations.length" :icon="AlertTriangle" title="邀请记录加载失败" compact>
           <template #actions><el-button size="small" :loading="loading" @click="loadOverview">重试</el-button></template>
         </EmptyState>
-        <DataTable v-else class="flush-table" :rows="invitations" :columns="inviteColumns" :loading="loading" empty="暂无邀请记录">
+        <DataTable
+          v-else
+          class="flush-table"
+          :rows="pagedInvitations"
+          :columns="inviteColumns"
+          :loading="loading"
+          empty="暂无邀请记录"
+          :pagination="{ total: invitations.length, page: recordsPage, pageSize: RECORDS_PAGE_SIZE }"
+          @page-change="onRecordsPageChange"
+        >
           <template #cell-inviter="{ row }">
             <span class="user-name">{{ row.inviter }}</span>
           </template>
@@ -936,10 +1093,11 @@ onMounted(reloadAll)
           </template>
         </DataTable>
       </SectionCard>
+      </el-tab-pane>
 
+      <el-tab-pane label="推广者" name="promoters">
     <!-- 推广者（AFF）汇总：按邀请人聚合 + 专属费率 / 停用 / 备注档案 -->
     <SectionCard
-      id="invite-promoters"
       title="推广者（AFF）"
       :icon="Users"
       :meta="`共 ${promoterTotal} 人`"
@@ -947,27 +1105,24 @@ onMounted(reloadAll)
       flush
     >
       <div class="view-toolbar">
-        <div class="promoter-filters">
-          <el-input
-            v-model="promoterSearch"
-            placeholder="搜推广者用户名"
-            clearable
-            style="width: 200px"
-            @keyup.enter="onPromoterQuery"
-            @clear="onPromoterQuery"
-          />
-          <el-select v-model="promoterSort" style="width: 130px" @change="onPromoterQuery">
-            <el-option label="累计付费" value="total_paid" />
-            <el-option label="返利合计" value="rebate_total" />
-            <el-option label="邀请人数" value="invited_count" />
-            <el-option label="付费人数" value="paid_invitees" />
-          </el-select>
-          <el-select v-model="promoterOrder" style="width: 110px" @change="onPromoterQuery">
-            <el-option label="从高到低" value="desc" />
-            <el-option label="从低到高" value="asc" />
-          </el-select>
-          <el-button @click="onPromoterQuery">查询</el-button>
-        </div>
+        <!-- 筛选走 FilterBar（改版批 1）：搜索 submit 模式，排序 / 顺序是下拉 -->
+        <FilterBar
+          class="fb-grow"
+          :search="{
+            value: promoterSearch,
+            placeholder: '搜推广者用户名',
+            mode: 'submit',
+          }"
+          :filters="promoterFilterConfigs"
+          :applied-filters="appliedPromoterFilters"
+          :loading="promoterLoading"
+          @update:search="promoterSearch = $event"
+          @search-submit="onPromoterQuery"
+          @query="onPromoterQuery"
+          @filter-change="onPromoterFilterChange"
+          @remove-chip="removePromoterChip"
+          @clear="clearPromoterFilters"
+        />
         <div class="view-toolbar__actions">
           <el-button :icon="Download" :loading="exporting" @click="exportPromoters">导出 CSV</el-button>
         </div>
@@ -1020,15 +1175,28 @@ onMounted(reloadAll)
       </DataTable>
     </SectionCard>
 
+      </el-tab-pane>
+
+      <el-tab-pane label="策略与返利" name="policy">
     <!-- 推广奖励：当前策略（可编辑，PUT /promotion/policy）+ 发放记录台账 -->
     <SectionCard
-      id="invite-promo"
+      title="推广奖励"
       :icon="Megaphone"
       description="邀请成功后给邀请人的那一笔（会员天数），全走配置。出厂开关为开、天数为 0，所以不改数值就不会发。"
       flush
     >
-      <template #title>
-        推广奖励
+      <!-- 保存按钮组在卡头右（改版批 1）：不再沉在卡底 -->
+      <template v-if="promoPolicy" #actions>
+        <el-button :disabled="!promoDirty || promoSaving" @click="resetPromoForm">撤销修改</el-button>
+        <el-button
+          type="primary"
+          :icon="Save"
+          :loading="promoSaving"
+          :disabled="!canWrite || !promoDirty"
+          @click="savePromotionPolicy"
+        >
+          保存策略
+        </el-button>
       </template>
 
       <EmptyState
@@ -1090,20 +1258,10 @@ onMounted(reloadAll)
               <span class="field-suffix">天</span>
             </el-form-item>
           </el-form>
-          <div class="promo-actions">
-            <span v-if="!canWrite" class="promo-hint">当前账号是只读角色，只能查看。</span>
-            <span v-else class="promo-hint">保存前会再确认一次；只影响之后的邀请。</span>
-            <el-button :disabled="!promoDirty || promoSaving" @click="resetPromoForm">撤销修改</el-button>
-            <el-button
-              type="primary"
-              :icon="Save"
-              :loading="promoSaving"
-              :disabled="!canWrite || !promoDirty"
-              @click="savePromotionPolicy"
-            >
-              保存策略
-            </el-button>
-          </div>
+          <p class="promo-hint-line">
+            <span v-if="!canWrite">当前账号是只读角色，只能查看。</span>
+            <span v-else>保存前会再确认一次；只影响之后的邀请。</span>
+          </p>
         </div>
 
         <DataTable
@@ -1139,13 +1297,32 @@ onMounted(reloadAll)
 
     <!-- 返利与福利邀请（2026-11-14）：返利总览 + 明细 + 补入账 + 送试用策略 -->
     <SectionCard
-      id="invite-rebate"
       title="返利与福利邀请"
       :icon="Coins"
       :meta="moneyOverview ? `已送出试用 ${moneyOverview.trial_grants} 次` : undefined"
       description="返利只挂好友的真实付费：好友付费后按当前口径计提，进邀请人钱包余额。返利比例 / 模式 / 分档阈值在「系统设置 → 钱包」里改；这里管福利邀请（送好友试用）的策略与待入账返利的补入账。"
       flush
     >
+      <!-- 保存按钮组在卡头右（改版批 1）：不再沉在卡底 -->
+      <template v-if="moneyOverview" #actions>
+        <el-button
+          v-if="(moneyOverview?.rebate.pending_count ?? 0) > 0"
+          :loading="settling"
+          :disabled="!canWrite"
+          @click="settleRebates"
+        >
+          补入账待入账返利（{{ moneyOverview?.rebate.pending_count }} 笔）
+        </el-button>
+        <el-button
+          type="primary"
+          :icon="Save"
+          :loading="trialSaving"
+          :disabled="!canWrite || !trialDirty"
+          @click="saveTrialPolicy"
+        >
+          保存福利策略
+        </el-button>
+      </template>
       <div class="promo-policy">
         <div v-if="moneyOverview" class="promo-active-line">
           <span class="au-badge au-badge-info">当前返利口径</span>
@@ -1182,27 +1359,10 @@ onMounted(reloadAll)
             <span class="field-suffix">美元</span>
           </el-form-item>
         </el-form>
-        <div class="promo-actions">
-          <span v-if="!canWrite" class="promo-hint">当前账号是只读角色，只能查看。</span>
-          <span v-else class="promo-hint">福利邀请 = 送好友试用（体验权益）；注册本身不发任何可变现奖励。</span>
-          <el-button
-            v-if="(moneyOverview?.rebate.pending_count ?? 0) > 0"
-            :loading="settling"
-            :disabled="!canWrite"
-            @click="settleRebates"
-          >
-            补入账待入账返利（{{ moneyOverview?.rebate.pending_count }} 笔）
-          </el-button>
-          <el-button
-            type="primary"
-            :icon="Save"
-            :loading="trialSaving"
-            :disabled="!canWrite || !trialDirty"
-            @click="saveTrialPolicy"
-          >
-            保存福利策略
-          </el-button>
-        </div>
+        <p class="promo-hint-line">
+          <span v-if="!canWrite">当前账号是只读角色，只能查看。</span>
+          <span v-else>福利邀请 = 送好友试用（体验权益）；注册本身不发任何可变现奖励。</span>
+        </p>
       </div>
 
       <DataTable
@@ -1260,6 +1420,8 @@ onMounted(reloadAll)
         <template #cell-used_at="{ row }"><span class="num">{{ row.used_at ? fmtTime(row.used_at) : '—' }}</span></template>
       </DataTable>
     </SectionCard>
+      </el-tab-pane>
+    </el-tabs>
 
     <!-- 批量生成邀请码 -->
     <el-dialog v-model="genVisible" title="批量生成邀请码" width="min(460px, 92vw)">
@@ -1295,11 +1457,33 @@ onMounted(reloadAll)
                     type="textarea" :rows="2" />
           <div class="form-hint">填了就只有这些人能拿这个码注册（内测码 / 渠道码）</div>
         </el-form-item>
+        <el-form-item label="批次命名（可选）">
+          <el-input v-model="genForm.batch_name" placeholder="如：2026 秋季渠道" maxlength="100" />
+          <div class="form-hint">整批共用一个批次名，方便之后按批筛选、停用与导出；留空 = 不命名</div>
+        </el-form-item>
         <div v-if="genOwner" class="adjust-preview">将为「{{ genOwner }}」生成 {{ genForm.count }} 个邀请码</div>
       </el-form>
       <template #footer>
         <el-button @click="genVisible = false">取消</el-button>
         <el-button type="primary" :loading="genLoading" @click="handleGen">生成</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 生成结果（改版批 1）：当场给复制 + 导出，不再只弹一句成功 -->
+    <el-dialog v-model="genResultVisible" title="生成结果（点击复制）" width="min(460px, 92vw)">
+      <p v-if="genResult.batch_name" class="gen-batch-line">
+        批次「{{ genResult.batch_name }}」· 共 {{ genResult.codes.length }} 张
+      </p>
+      <p v-else class="gen-batch-line">共 {{ genResult.codes.length }} 张</p>
+      <div class="gen-list">
+        <button v-for="c in genResult.codes" :key="c" class="gen-code" @click="copyText(c)">
+          {{ c }}
+        </button>
+      </div>
+      <template #footer>
+        <el-button @click="copyText(genResult.codes.join('\n'))">复制全部</el-button>
+        <el-button @click="downloadGenResult">导出本批</el-button>
+        <el-button type="primary" @click="genResultVisible = false">完成</el-button>
       </template>
     </el-dialog>
 
@@ -1366,52 +1550,11 @@ onMounted(reloadAll)
 </template>
 
 <style scoped>
+/* 统计格：窄格 200px（改版批 0 · 盘点 4.8） */
 .stat-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 12px;
-}
-
-/* ---------- 页内锚点导航 ---------- */
-.invite-page {
-  scroll-behavior: smooth;
-}
-
-.invite-anchors {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 4px 0 16px;
-}
-
-.invite-anchors a {
-  font-size: var(--ax-fs-aux-sm);
-  padding: 6px 12px;
-  border-radius: var(--au-r-full);
-  /* ax 口径 · 玻璃胶囊（同侧栏激活态玻璃胶囊配方） */
-  border: 1px solid var(--ax-glass-border);
-  color: var(--au-text-3);
-  background: var(--ax-glass-d);
-  text-decoration: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--ax-shadow-card-d);
-  backdrop-filter: var(--ax-glass-filter);
-  -webkit-backdrop-filter: var(--ax-glass-filter);
-  transition: border-color 0.2s ease, color 0.2s ease;
-}
-html[data-theme='light'] .invite-anchors a {
-  background: var(--ax-glass-l);
-  border-color: var(--ax-glass-border-l);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), var(--ax-shadow-card-l);
-}
-
-.invite-anchors a:hover {
-  border-color: var(--au-primary);
-  color: var(--au-text);
-}
-
-.invite-page .au-section[id] {
-  scroll-margin-top: 76px;
 }
 
 /* ---------- 工具条：筛选在左、动作在右 ---------- */
@@ -1427,7 +1570,6 @@ html[data-theme='light'] .invite-anchors a {
 
 .view-toolbar .fb-grow { flex: 1 1 auto; min-width: 0; }
 .view-toolbar__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.promoter-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .flush-table :deep(.dt-cards) { padding: 12px 12px 8px; }
 .card-pager { display: flex; justify-content: flex-end; flex-wrap: wrap; row-gap: 8px; }
@@ -1459,8 +1601,41 @@ html[data-theme='light'] .invite-anchors a {
   gap: 0 16px;
 }
 .promo-form :deep(.el-form-item__content) { gap: 8px; flex-wrap: nowrap; }
-.promo-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-.promo-hint { font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); margin-right: auto; }
+/* 策略提示行（改版批 1）：保存按钮已上移到卡头右，这里只留一行提示 */
+.promo-hint-line { margin: 0; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
+
+/* 批次名：点一下只看这一批 */
+.batch-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--au-primary);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.batch-link:hover { text-decoration: underline; }
+
+/* 生成结果列表（与 MemberCodes 同配方） */
+.gen-batch-line { margin: 0 0 12px; font-size: var(--ax-fs-aux-sm); color: var(--au-text-3); }
+.gen-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; }
+.gen-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--au-border);
+  border-radius: var(--au-r-md);
+  background: var(--au-surface-2);
+  color: var(--au-text);
+  font-family: ui-monospace, monospace;
+  font-size: var(--ax-fs-aux);
+  text-align: left;
+  cursor: pointer;
+}
+.gen-code:hover { border-color: var(--au-primary-border); }
 
 /* ---------- 对话框 ---------- */
 .adjust-preview {

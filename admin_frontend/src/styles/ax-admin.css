@@ -20,6 +20,10 @@
      阴影）暂留字面量，逐档对齐是后续批次的事。品牌自定义色仍由
      composables/branding.ts 运行时注入覆盖 --au-primary 一族（能力保留），
      没自定义时以本文件的令牌口径为准。
+   - 改版批 0（2026-11-29，管理端改版第 0 批）：卡片圆角 --au-r-lg 改指
+     --ax-radius-card（24px，见 :root 末尾）、弹窗标题 24px、按钮胶囊＋
+     三档高与关键 CTA 彩虹环见 element-plus-theme.css；骨架条只在
+     DataTable 去除（他页骨架各自批次处理）。
    ============================================================ */
 
 /* ---------- 深色档（默认：html 无 data-theme 属性） ---------- */
@@ -104,6 +108,12 @@
   /* 左栏宽（说明书 2.9）：走统一令牌 --ax-sidebar-w（250px，与用户端同值）；
      tokens.css 的旧值 240px 已同步钉死到同一令牌（批 0 收口 P8 双值） */
   --sidebar-w: var(--ax-sidebar-w);
+
+  /* 批 0（2026-11-29）：卡片圆角 16→24px。--au-r-lg 是全站卡片圆角令牌
+     （aurora.css 原值 16px），这里改指 --ax-radius-card（24px，用户端卡片
+     同值），一次改全站生效；弹窗/抽屉圆角仍走 --ax-radius-modal（见弹层
+     兜底一节），不受影响。 */
+  --au-r-lg: var(--ax-radius-card);
 }
 
 /* Element Plus 硬编码的琥珀 RGB 一并覆盖（element-plus-theme.css 用 html:root，须同特异性后来居上） */
@@ -259,11 +269,11 @@ html[data-theme='light'] .admin-layout .nav .nav-item.active {
   padding-top: 12px;
   padding-bottom: 12px;
 }
-/* DataTable 手机卡片：圆角 16px、标题 16px 粗（2.6 状态行口径） */
-.admin-layout .dt-wrap .dt-card { border-radius: 16px; }
+/* DataTable 手机卡片：圆角 24px、标题 16px 粗（2.6 状态行口径；批 0 卡片圆角对齐） */
+.admin-layout .dt-wrap .dt-card { border-radius: var(--ax-radius-card); }
 .admin-layout .dt-wrap .dt-title { font-size: 16px; font-weight: 700; }
 
-/* ==================== 筛选栏模具（FilterBar：控件 40px 高、12px 圆角） ==================== */
+/* ==================== 筛选栏模具（FilterBar：控件 40px 高、输入框 12px 圆角、查询钮胶囊） ==================== */
 .admin-layout .au-filterbar .el-input__wrapper,
 .admin-layout .au-filterbar .el-select .el-input__wrapper {
   min-height: 40px;
@@ -271,14 +281,15 @@ html[data-theme='light'] .admin-layout .nav .nav-item.active {
 }
 .admin-layout .au-filterbar .fb-query {
   height: 40px;
-  border-radius: 12px;
+  border-radius: var(--ax-radius-pill);
 }
 .admin-layout .au-filterbar .fb-chip { border-radius: 12px; }
 
-/* ==================== 弹窗模具（说明书 2.7：圆角引 --ax-radius-modal＝24px） ==================== */
+/* ==================== 弹窗模具（说明书 2.7：圆角引 --ax-radius-modal＝24px；
+   批 0：标题 24px/700、内边距 32px 与 element-plus-theme.css 的弹窗规则同口径） ==================== */
 .admin-layout .el-dialog { border-radius: var(--ax-radius-modal); }
 .admin-layout .el-dialog__title {
-  font-size: 17px;
+  font-size: var(--ax-fs-h3);
   font-weight: 700;
 }
 
