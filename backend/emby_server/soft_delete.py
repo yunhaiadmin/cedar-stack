@@ -417,6 +417,9 @@ def delete_item_child_rows(db, item_ids) -> None:
     时只改这里。无 FK 的孤儿行
     （Transfer*、ArtworkOverride 等）不在此列，另行评估。
     SeriesFollow 用 series_item_id 列，其余用 item_id 列。
+    L-046 补齐 MediaSegment / DynamicLibraryItem / DanmakuComment /
+    UserNextUpDismissal；守卫测试 tests/test_soft_delete_child_rows_l046.py
+    枚举模型注册表断言全覆盖。
     """
     from backend.emby_server import models as em
 
@@ -430,6 +433,12 @@ def delete_item_child_rows(db, item_ids) -> None:
         (em.EmbyPerson, em.EmbyPerson.item_id),
         (em.PlaybackSession, em.PlaybackSession.item_id),
         (em.SeriesFollow, em.SeriesFollow.series_item_id),
+        # L-046：#564 动态库成员 / #565 片头片尾新增的 FK 子表，漏了即撞 PG 外键 500
+        (em.MediaSegment, em.MediaSegment.item_id),
+        (em.DynamicLibraryItem, em.DynamicLibraryItem.item_id),
+        # L-046：同类旧表（生产 0 行但同病，一并补齐）
+        (em.DanmakuComment, em.DanmakuComment.item_id),
+        (em.UserNextUpDismissal, em.UserNextUpDismissal.series_id),
     ):
         db.query(model).filter(column.in_(ids)).delete(synchronize_session=False)
 
