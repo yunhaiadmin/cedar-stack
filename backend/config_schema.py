@@ -439,9 +439,10 @@ PLAY_STATUS_ETA_CONFIG_SCHEMA: dict[str, tuple] = {
 }
 
 # 缺集补集通道（2026-11-11 B 方案）：绕开 MP 订阅判存，按缺集
-# 台账走 MP 搜索＋手动下载接口补集。默认值在 mp_episode_fill
-# .MP_FILL_CONFIG_DEFAULTS，消费方是 emby_server.mp_episode_fill
-# 工人；纯 SystemConfig 键，不进 env.example（#1527 先例）。
+# 台账走 MP 搜索＋手动下载接口补集。默认值在核心服务
+# backend.mp_manual.MP_FILL_CONFIG_DEFAULTS（插件化批 2 收编），
+# 消费方是 mp_manual 客户端与 emby_server.mp_episode_fill 工人；
+# 纯 SystemConfig 键，不进 env.example（#1527 先例）。
 MP_EPISODE_FILL_CONFIG_SCHEMA: dict[str, tuple] = {
     # MP（MoviePilot）服务地址（不带 /api/v1，客户端自拼）。
     "mp_download_base": ("str",),

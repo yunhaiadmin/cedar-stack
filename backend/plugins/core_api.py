@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class CoreCapabilityUnavailable(RuntimeError):
-    """门面能力尚未收编（如 MP 手动通道待批 2 归一）：响亮失败，
-    不许静默假成功。"""
+    """门面能力尚未收编时的响亮失败：不许静默假成功。（MP 手动
+    通道已于批 2 收编，不再走本异常；保留给后续未收编能力用。）"""
 
 
 def _run_coro(coro_factory):
@@ -279,19 +279,25 @@ class _Servers:
 
 
 class _MpManual:
-    """MP 手动通道占位：凭据与客户端在批 2 收编核心（design-4 S8）
-    后在此接通；此前调用一律响亮报不可用，不许插件绕道自持凭据。"""
+    """MP 手动通道（批 2 已收编核心 backend.mp_manual，design-4
+    S8）：凭据与客户端只在核心服务里，门面只转调；凭据未配或
+    MP 调用失败时 mp_manual.MpError 响亮失败，不许静默假成功，
+    更不许插件绕道自持凭据。"""
 
-    _MSG = "MP 手动通道尚未收编核心（插件化批 2 落地），当前不可用"
+    def media(self, db, tmdb_id):
+        from backend import mp_manual
 
-    def media(self, *args, **kwargs):
-        raise CoreCapabilityUnavailable(self._MSG)
+        return mp_manual.media(db, tmdb_id)
 
-    def search_title(self, *args, **kwargs):
-        raise CoreCapabilityUnavailable(self._MSG)
+    def search_title(self, db, keyword: str):
+        from backend import mp_manual
 
-    def start_download(self, *args, **kwargs):
-        raise CoreCapabilityUnavailable(self._MSG)
+        return mp_manual.search_title(db, keyword)
+
+    def start_download(self, db, media_in, torrent_in):
+        from backend import mp_manual
+
+        return mp_manual.start_download(db, media_in, torrent_in)
 
 
 class _Notify:

@@ -62,6 +62,19 @@ def _plugin_active(db) -> bool:
     except Exception:  # noqa: BLE001 — 判定失败不许误关存量功能
         return True
 
+
+def _seek_face_active(db) -> bool:
+    """求片插件状态感知（插件化批 2 / design-4 S12）：到货联动是
+    求片面的一部分，求片插件禁用/卸载时整体停摆；未登记（批 3
+    前）恒放行，行为不变。判定走 registry.plugin_face_enabled
+    （消费面口径），异常放行，不许误关存量功能。"""
+    try:
+        from backend.plugins import registry as _plugin_registry
+        return _plugin_registry.plugin_face_enabled(
+            db, _plugin_registry.SEEK_CENTER_PLUGIN_ID)
+    except Exception:  # noqa: BLE001 — 判定失败不许误关存量功能
+        return True
+
 KEY_STORE = "tg_notify_store_arrival_enabled"
 KEY_TRANSFER = "tg_notify_transfer_done_enabled"
 KEY_WINDOW = "tg_notify_merge_window_sec"
@@ -310,6 +323,8 @@ def sync_arrived_requests(db: Session) -> int:
     开关关着什么都不改。判定复用 ``find_library_item``。
     """
     if not _plugin_active(db):
+        return 0
+    if not _seek_face_active(db):
         return 0
     if not store_arrival_enabled(db):
         return 0

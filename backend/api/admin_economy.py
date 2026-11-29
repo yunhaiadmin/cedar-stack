@@ -132,6 +132,18 @@ ECONOMY_CONFIG_KEYS = {
     "series_merge_interval_sec": "int", "series_merge_batch_limit": "int",
 }
 
+#: 求片面设置键（插件化批 2 预备 / design-4 S14）：改为「键在位
+#: 才注册」——SystemConfig 行不存在时不进设置展示（GET 不返回
+#: 该键），行在位时与既往逐字一致；PUT 不受此限（管理员显式
+#: 提交仍可建行，建行后即在位展示）。正式摘除留批 3。
+SEEK_SETTINGS_KEYS = frozenset({
+    "media_seek_daily_limit",
+    "media_seek_daily_vote_limit",
+    "media_seek_auto_approve_enabled",
+    "media_seek_fulfill_interval_minutes",
+    "paid_request_monthly",
+})
+
 
 class EconomySettingsRequest(BaseModel):
     settings: dict
@@ -156,6 +168,8 @@ def economy_get_settings(
     result = {}
     for key, value_type in ECONOMY_CONFIG_KEYS.items():
         config = db.query(models.SystemConfig).filter(models.SystemConfig.key == key).first()
+        if config is None and key in SEEK_SETTINGS_KEYS:
+            continue  # 求片键不在位才不注册展示（见 SEEK_SETTINGS_KEYS）
         if value_type == "secret":
             result[key] = "******" if (config and config.value) else ""
         elif config is not None:

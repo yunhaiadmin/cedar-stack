@@ -11,7 +11,7 @@
 - subscriptions   ← GET /api/user/subscriptions（end_date 现算 active）
 - announcements   ← GET /api/user/announcements
 - stats           ← GET /api/user/emby/stats
-- media_seek      ← GET /api/user/media-seek
+- media_seek      ← GET /api/user/media-seek（求片插件禁用时归零）
 - tickets         ← 工单插件 aetrix.tickets（禁用时归零）
 - sessions        ← GET /api/user/emby/sessions（只列未结束的）
 
@@ -195,7 +195,19 @@ def _stats(db: Session, user: models.WebUser) -> dict:
 
 
 def _media_seek(db: Session, user: models.WebUser) -> dict:
-    """≈ GET /user/media-seek（列表 + 今日额度，与原 handler 同口径）"""
+    """≈ GET /user/media-seek（列表 + 今日额度，与原 handler 同口径）
+
+    求片插件状态感知（插件化批 2 / design-4 S13）：插件禁用/卸载
+    时该格归零，与求片面断流同一口径；插件尚未登记（批 3 前）
+    按启用处理，行为不变。额度判定仍走 media_seek 核心函数
+    （daily_limit/used_today），门面只判启停、不复制额度口径。"""
+    from backend.plugins import registry
+
+    if not registry.plugin_face_enabled(db, registry.SEEK_CENTER_PLUGIN_ID):
+        return {
+            "requests": [],
+            "quota": {"used_today": 0, "daily_limit": 0, "remaining": 0},
+        }
     from backend import realms
 
     query = db.query(models.MovieRequest).filter(

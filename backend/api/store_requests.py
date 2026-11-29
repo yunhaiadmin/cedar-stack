@@ -3,7 +3,11 @@
 总闸与会员闸原在商店骨架（已删），商店删除后迁入本模块自持
 （本模块是唯一存活消费方，口径逐字不变）：
 - 总闸 ``STORE_ENABLED`` 默认关，关时本组接口惰性 404（路由级依赖
-  先于鉴权，未登录也不会先露 401），与商店同款。
+  先于鉴权，未登录也不会先露 401），与商店同款。插件化批 2 起
+  路由依赖改为 ``require_store_face_enabled``：总闸之外再叠一层
+  求片插件状态感知（插件未登记时恒放行，与解耦前逐字等价；
+  批 3 登记后插件禁用/卸载即断流，404 形状与文案不变）。商店
+  本体开关（``STORE_ENABLED`` 的读法与默认值）不动。
 - 我的列表限会员（``require_store_member``，与商店 B2 同款）；
   登记写口已下线（410，见 ``post_request``）。
 
@@ -78,6 +82,19 @@ def require_store_enabled() -> None:
         raise HTTPException(status_code=404, detail=STORE_DISABLED_DETAIL)
 
 
+def require_store_face_enabled(db: Session = Depends(get_db)) -> None:
+    """求片商店面总闸（插件化批 2 解耦 / design-4 S15）：与商店
+    总闸脱钩——本面存亡 = 总闸（本模块自持的 STORE_ENABLED）与
+    求片插件状态两关都过才放行。插件尚未登记（批 3 前）时状态
+    关恒放行，与解耦前逐字等价；登记后插件禁用/卸载即 404 断流
+    （形状与文案与总闸关闭时一致）。"""
+    require_store_enabled()
+    from backend.plugins import registry
+
+    if not registry.plugin_face_enabled(db, registry.SEEK_CENTER_PLUGIN_ID):
+        raise HTTPException(status_code=404, detail=STORE_DISABLED_DETAIL)
+
+
 def require_store_member(db: Session, user: models.WebUser) -> None:
     """想看写入和想看清单要有效会员订阅。
 
@@ -133,13 +150,13 @@ router = APIRouter(
     prefix="/api/user/store",
     tags=["用户端·想看商店求片"],
     # 总闸关时先 404，鉴权依赖不会先回答 401（与商店同款）。
-    dependencies=[Depends(require_store_enabled)],
+    dependencies=[Depends(require_store_face_enabled)],
 )
 
 admin_router = APIRouter(
     prefix="/api/admin/store",
     tags=["管理端·想看商店求片"],
-    dependencies=[Depends(require_store_enabled)],
+    dependencies=[Depends(require_store_face_enabled)],
 )
 
 
