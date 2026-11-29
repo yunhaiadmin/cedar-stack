@@ -707,29 +707,42 @@ def janitor_tick(heavy: bool = True) -> dict:
                                 int(_ago) if _ago is not None else 0)
                     result["thumbs_backfill_skipped_active"] = True
                 else:
-                    thumb_result = image_store.backfill_thumbnails(db)
-                    result["thumbs_backfilled"] = thumb_result["generated"]
-                    result["thumbs_backfill_done"] = thumb_result["done"]
-                    if thumb_result["generated"]:
-                        logger.info("缩略图补生成：本轮 %d 张，水位 id=%d%s",
-                                    thumb_result["generated"], thumb_result["last_id"],
-                                    "（已补完）" if thumb_result["done"] else "")
+                    # janitor 独立闸（Go 迁移第 3 步配套，默认开＝现行行为不变）：
+                    # 关闸只停 janitor 亲自消化，手动触发（管理后台 POST）不受
+                    # 影响；两闸相互独立，关一个不连带另一个。
+                    if image_store.thumb_backfill_in_janitor_enabled():
+                        thumb_result = image_store.backfill_thumbnails(db)
+                        result["thumbs_backfilled"] = thumb_result["generated"]
+                        result["thumbs_backfill_done"] = thumb_result["done"]
+                        if thumb_result["generated"]:
+                            logger.info("缩略图补生成：本轮 %d 张，水位 id=%d%s",
+                                        thumb_result["generated"], thumb_result["last_id"],
+                                        "（已补完）" if thumb_result["done"] else "")
+                    else:
+                        logger.info("缩略图补生成：janitor 闸已关"
+                                    "（EMBY_THUMB_BACKFILL_IN_JANITOR），本轮跳过")
                     # 存量图片渐进转 WebP（默认关）：开关打开才逐批消化，
-                    # 与补生成共用「扫描中/前台活跃让路」的时机，不单开周期
+                    # 与补生成共用「扫描中/前台活跃让路」的时机，不单开周期；
+                    # janitor 闸关时跳过消化，但 EMBY_IMAGE_WEBP_BACKFILL 本身
+                    # 保持开（状态接口照常读）——Go 工人接管的前置条件。
                     if image_store.webp_backfill_enabled():
-                        try:
-                            webp_result = image_store.backfill_webp(db)
-                            result["webp_backfilled"] = webp_result["converted"]
-                            result["webp_backfill_done"] = webp_result["done"]
-                            if webp_result["converted"]:
-                                logger.info(
-                                    "存量图片转 WebP：本轮 %d 条，水位 id=%d%s",
-                                    webp_result["converted"],
-                                    webp_result["last_id"],
-                                    "（已补完）" if webp_result["done"] else "")
-                        except Exception as exc:
-                            logger.warning("存量图片转 WebP 失败: %s", exc)
-                            db.rollback()
+                        if not image_store.webp_backfill_in_janitor_enabled():
+                            logger.info("存量图片转 WebP：janitor 闸已关"
+                                        "（EMBY_IMAGE_WEBP_BACKFILL_IN_JANITOR），本轮跳过")
+                        else:
+                            try:
+                                webp_result = image_store.backfill_webp(db)
+                                result["webp_backfilled"] = webp_result["converted"]
+                                result["webp_backfill_done"] = webp_result["done"]
+                                if webp_result["converted"]:
+                                    logger.info(
+                                        "存量图片转 WebP：本轮 %d 条，水位 id=%d%s",
+                                        webp_result["converted"],
+                                        webp_result["last_id"],
+                                        "（已补完）" if webp_result["done"] else "")
+                            except Exception as exc:
+                                logger.warning("存量图片转 WebP 失败: %s", exc)
+                                db.rollback()
         except Exception as exc:  # noqa: BLE001
             logger.warning("缩略图补生成失败: %s", exc)
             db.rollback()
