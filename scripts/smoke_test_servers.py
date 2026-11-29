@@ -6,6 +6,7 @@
 
 本脚本真的起三个 HTTP 服务（不是打桩）：
 1. **假 MoviePilot**：`/api/v1/subscribe/list?token=`（API_TOKEN 校验）、
+   `GET /api/v1/user/current`（体检走的轻端点，只认请求头 `X-Api-Key`，密钥不对回 401）、
    `POST /api/v1/subscribe/`（只认请求头 `X-Api-Key`，一把密钥既查也订）；
 2. **假 qBittorrent**：`/api/v2/auth/login`（错密码回 "Fails."）、`/api/v2/app/version`、
    `/api/v2/torrents/add`（要 SID Cookie）；
@@ -109,6 +110,15 @@ async def mp_list(request: Request):
     if token != MP_TOKEN:
         raise HTTPException(401, "token校验不通过")
     return [{"id": 1, "name": "已有的订阅"}]
+
+
+@fake.get("/api/v1/user/current")
+async def mp_current_user(request: Request):
+    # 体检走的轻端点（#587 起 probe 只打它，不再拉订阅列表）：只认请求头
+    # `X-Api-Key`，密钥不对回 401；返回形状与真 MP 的当前用户记录同形。
+    if request.headers.get("X-Api-Key") != MP_TOKEN:
+        raise HTTPException(401, "token校验不通过")
+    return {"id": 1, "username": "admin", "is_superuser": True, "level": 3}
 
 
 @fake.post("/api/v1/subscribe/")
