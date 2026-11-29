@@ -16,6 +16,11 @@
 用）优先 ``backdrop_path``，没有就退回 ``backdrop_image_url``，再没有就用
 第一张海报压暗顶上。这样刚补完刮削的库会立刻换成新海报，不用手动点重新生成。
 
+动态库（``kind='dynamic'``）例外：成员只在成员快照
+（``emby_dynamic_library_items``）里，不在任何静态库名下，按
+``library_id`` 选图恒为空，所以改走当前代成员按 ``rank`` 序取海报
+（见 :func:`pick_dynamic_library_posters`）；拼图与不足口径与普通库一致。
+
 标题 / 副标题支持三个变量：``{library}`` 媒体库名、``{type}`` 内容类型、
 ``{year}`` 当前年份（内容年份要从条目聚合才有意义，这里刻意不查库，
 避免每改一个字都打一次库）。
@@ -192,6 +197,79 @@ def pick_recent_backdrop(db, library) -> Optional[str]:
             .filter((MediaItem.backdrop_path.isnot(None)) | (MediaItem.backdrop_image_url.isnot(None)))
             .order_by(MediaItem.last_scraped_at.desc())
             .limit(20)).all()
+    for item in rows:
+        for candidate in (item.backdrop_path, item.backdrop_image_url):
+            usable = _usable_source(candidate)
+            if usable:
+                return usable
+    return None
+
+
+# ---------------- 动态库选图（kind='dynamic'） ----------------
+# 动态库成员不在任何静态库名下（只在 emby_dynamic_library_items 快照
+# 里），按 MediaItem.library_id 选图恒为空 → 端点 422。动态库改走
+# 成员快照：当前代 + rank 序（榜单序）；拼图仍复用 render_collage_bytes，
+# 不足张数同样「有几张拼几张」。判据只认 kind='dynamic'（与
+# dynamic_library.refresh_library / portal 的口径一致，不认
+# dynamic_rule 是否非空）。
+
+def _current_dynamic_generation(db, library_id: int) -> int:
+    """当前成员代号（无成员 = 0；与 dynamic_library.current_generation
+    同口径，这里内联避免反向 import 循环）。"""
+    from sqlalchemy import func
+
+    from backend.emby_server.models import DynamicLibraryItem
+
+    val = (db.query(func.max(DynamicLibraryItem.generation))
+           .filter(DynamicLibraryItem.library_id == library_id)
+           .scalar())
+    return int(val or 0)
+
+
+def _dynamic_member_items(db, library, limit: int):
+    """当前代成员条目，按 rank 升序；limit 是多取的上限（调用方再筛可用图）。"""
+    from backend.emby_server.models import DynamicLibraryItem, MediaItem
+
+    gen = _current_dynamic_generation(db, library.id)
+    if not gen:
+        return []
+    return (db.query(MediaItem)
+            .join(DynamicLibraryItem,
+                  DynamicLibraryItem.item_id == MediaItem.id)
+            .filter(DynamicLibraryItem.library_id == library.id,
+                    DynamicLibraryItem.generation == gen)
+            .order_by(DynamicLibraryItem.rank.asc())
+            .limit(max(limit, 20))
+            .all())
+
+
+def pick_dynamic_library_posters(db, library, limit: int) -> List[str]:
+    """取动态库当前代成员里有海报的若干条，按 rank 序返回可用路径。
+
+    海报优先 ``poster_path``（本地），其次 ``primary_image_url``；
+    无海报的成员跳过往后取，不足 ``limit`` 就少给（渲染层按实际张数排版，
+    与静态库行为一致）。
+    """
+    rows = _dynamic_member_items(db, library, max(limit * 4, 20))
+    picked: List[str] = []
+    for item in rows:
+        for candidate in (item.poster_path, item.primary_image_url):
+            usable = _usable_source(candidate)
+            if usable:
+                picked.append(usable)
+                break
+        if len(picked) >= limit:
+            break
+    return picked[:limit]
+
+
+def pick_dynamic_library_backdrop(db, library) -> Optional[str]:
+    """取动态库当前代成员里首个有横图的条目（rank 序），供铺底。
+
+    优先 ``backdrop_path``（本地），其次 ``backdrop_image_url``（远程）。
+    一个都没有返回 None，调用方用第一张海报压暗顶上。
+    """
+    rows = _dynamic_member_items(db, library, 20)
     for item in rows:
         for candidate in (item.backdrop_path, item.backdrop_image_url):
             usable = _usable_source(candidate)
@@ -510,10 +588,17 @@ def render_cover_bytes(
         template = DEFAULT_TEMPLATE
     need = TEMPLATE_POSTER_COUNT if template in ("poster", "visual") \
         else TEMPLATE_FILMSTRIP_COUNT
-    posters = pick_recent_posters(db, library, need)
-    backdrop = None
-    if posters and template in ("poster", "visual"):
-        backdrop = pick_recent_backdrop(db, library) or posters[0]
+    if getattr(library, "kind", None) == "dynamic":
+        # 动态库成员不在任何静态库名下：按成员快照（当前代 + rank 序）选图
+        posters = pick_dynamic_library_posters(db, library, need)
+        backdrop = None
+        if posters and template in ("poster", "visual"):
+            backdrop = pick_dynamic_library_backdrop(db, library) or posters[0]
+    else:
+        posters = pick_recent_posters(db, library, need)
+        backdrop = None
+        if posters and template in ("poster", "visual"):
+            backdrop = pick_recent_backdrop(db, library) or posters[0]
     name = getattr(library, "name", "?")
     title_text = render_text(title, name, getattr(library, "collection_type", None) or "")
     sub_text = render_text(subtitle, name, getattr(library, "collection_type", None) or "")
