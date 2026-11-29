@@ -2714,10 +2714,27 @@ def _scope_items(query, allowed: "set[int] | None"):
 _LIB_CREATED_AT_FALLBACK = datetime(2020, 1, 1)
 
 
+def _maybe_go_readapi(request, user, db, endpoint):
+    """Go readapi 灰度拦截（迁移第 2 步后半段·下）：鉴权依赖已跑完后，
+    各只读 handler 在组装前问一句——命中灰度且 Go 健康 → 返回 Go 的
+    响应；未命中/回落 → None 走本地现行组装。判定与转发实现在
+    emby_server.go_readapi（开关口径与写副作用清单见该模块头注）。
+    request 为 None（旧式直接调用）时恒不转发。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_readapi as _go_readapi
+
+    return _go_readapi.maybe_forward(request, user, db, endpoint=endpoint)
+
+
 @emby_router.get("/emby/Users/{user_id}/Views")
 @emby_router.get("/Users/{user_id}/Views")
 def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db), request: Request = None):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "views")
+    if _fwd is not None:
+        return _fwd
     libs = db.query(em.Library).filter(em.Library.is_enabled == True).all()  # noqa: E712
     # L4 库设序：只有任一库 sort_order 非零时才排，全部为 0 时查询
     # 逐字不变（排序在内存做，库数小，无额外 SQL）。键：已设序的在前
@@ -2921,16 +2938,11 @@ def _fill_list_media_sources(result: dict, user: models.WebUser,
         dto["MediaSourceCount"] = len(sources)
 
 
-@json_route(emby_router, "/emby/Users/{user_id}/Items", "/Users/{user_id}/Items", "/emby/Items", "/Items")
-def get_items(
-    request: Request,
-    user: models.WebUser = Depends(get_emby_user),
-    db: Session = Depends(get_db),
-):
-    result = _query_items(request, user, db, _base_url(request))
-    # 热搜计数：带 SearchTerm 的搜索成功后 best-effort 记一笔聚合计数
-    # （只存归一化词与次数、不关联用户，见 search_stats）。旁路失败
-    # 只记日志并回滚，绝不影响搜索响应本体。
+def _count_search_term(request: Request, db: Session) -> None:
+    """热搜计数：带 SearchTerm 的搜索成功后 best-effort 记一笔聚合计数
+    （只存归一化词与次数、不关联用户，见 search_stats）。旁路失败
+    只记日志并回滚，绝不影响搜索响应本体。本地组装与 Go 灰度转发
+    共用这一份（go_readapi 副作用清单第 2 项）。"""
     _search_raw = request.query_params.get("SearchTerm")
     if _search_raw and _search_raw.strip():
         try:
@@ -2943,17 +2955,14 @@ def get_items(
             except Exception:  # noqa: BLE001
                 pass
             logger.warning("热搜计数失败 term=%r: %s", _search_raw, exc)
-    # Fields 明确要 MediaSources/MediaStreams 时按详情面同口径补齐
-    # （官方 Emby 口径；未请求时列表行为逐字不变）。补齐失败不许
-    # 拖垮列表本体——列表可用性优先于字段完整性。
-    if _request_wants_media_sources(request):
-        try:
-            _fill_list_media_sources(result, user, db, _base_url(request))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("列表 MediaSources 补齐整体失败: %s", exc)
-    # 首次播放预热：恰好一条 Ids 是点名直达（点播前常走这条而不是详情路由），
-    # 后台暖这一条。否则才用 ParentId 暖父级第一集未看（最多 1 条，响应不动；
-    # ParentId 为库 guid 或查不到时线程内空转）。两条不叠加，避免一次列表打两次谷歌。
+
+
+def _spawn_items_first_play(request: Request, user) -> None:
+    """列表口首次播放预热：恰好一条 Ids 是点名直达（点播前常走这条而
+    不是详情路由），后台暖这一条。否则才用 ParentId 暖父级第一集
+    未看（最多 1 条，响应不动；ParentId 为库 guid 或查不到时线程
+    内空转）。两条不叠加，避免一次列表打两次谷歌。本地组装与 Go
+    灰度转发共用这一份（go_readapi 副作用清单第 3 项）。"""
     try:
         from backend.emby_server import first_play as _fp_list
 
@@ -2969,6 +2978,36 @@ def get_items(
                     _parent_guid, user.id, source="parent_list")
     except Exception:  # noqa: BLE001 — 预热启动失败不影响列表页
         pass
+
+
+@json_route(emby_router, "/emby/Users/{user_id}/Items", "/Users/{user_id}/Items", "/emby/Items", "/Items")
+def get_items(
+    request: Request,
+    user: models.WebUser = Depends(get_emby_user),
+    db: Session = Depends(get_db),
+):
+    # Go readapi 灰度（迁移第 2 步后半段·下）：命中且 Go 健康 →
+    # Go 组装响应；热搜计数与 first_play 预热只依赖请求参数、与
+    # 本地路径同一份代码，转发成功后在 Python 侧同款补做（见
+    # go_readapi 模块头注副作用清单第 2/3 项）。
+    _fwd = _maybe_go_readapi(request, user, db, "items")
+    if _fwd is not None:
+        _count_search_term(request, db)
+        _spawn_items_first_play(request, user)
+        return _fwd
+    result = _query_items(request, user, db, _base_url(request))
+    # 热搜计数：带 SearchTerm 的搜索成功后 best-effort 记一笔聚合计数
+    _count_search_term(request, db)
+    # Fields 明确要 MediaSources/MediaStreams 时按详情面同口径补齐
+    # （官方 Emby 口径；未请求时列表行为逐字不变）。补齐失败不许
+    # 拖垮列表本体——列表可用性优先于字段完整性。
+    if _request_wants_media_sources(request):
+        try:
+            _fill_list_media_sources(result, user, db, _base_url(request))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("列表 MediaSources 补齐整体失败: %s", exc)
+    # 首次播放预热：点名直达暖直达条目，否则暖父级第一集未看（同一份代码见上）
+    _spawn_items_first_play(request, user)
     return result
 
 
@@ -4079,6 +4118,10 @@ def get_resume(request: Request, user: models.WebUser = Depends(get_emby_user),
     单集卡片（iOS 首页「第 1 集」投诉），所以这里把单集按 series_id 折叠成
     所属剧集返回——官方 Resume 返回的是单集，这是刻意的产品折中。
     """
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "resume")
+    if _fwd is not None:
+        return _fwd
     # G1-P1-2：Limit 钳制 200（原无上界）
     limit = qlimit(request.query_params, default=12)
     resume_q = (
@@ -4191,6 +4234,10 @@ def get_latest(request: Request, user: models.WebUser = Depends(get_emby_user),
     per-library poster rows, so ParentId must filter by library. Unknown
     ParentId -> no extra filter (same as before).
     """
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "latest")
+    if _fwd is not None:
+        return _fwd
     # G1-P1-2：Limit 钳制 200（原无上界）
     limit = qlimit(request.query_params, default=16)
     q = db.query(em.MediaItem).filter(
@@ -4245,7 +4292,11 @@ def get_latest(request: Request, user: models.WebUser = Depends(get_emby_user),
 
 @emby_router.get("/emby/Items/Counts")
 @emby_router.get("/Items/Counts")
-def items_counts(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def items_counts(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db), request: Request = None):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "counts")
+    if _fwd is not None:
+        return _fwd
     # 一次 GROUP BY 顶掉三个 item_type 计数（客户端启动时就会问这个端点）；
     # 总数由 GROUP BY 结果汇总（item_type 列非空，Σ各类型行数与全量
     # COUNT(*) 数学等价），不再为总数单独跑一遍全表扫描——旧实现一次
@@ -4349,7 +4400,11 @@ def _items_counts_payload(movie_c: int, series_c: int,
 
 @emby_router.get("/emby/Items/Intros")
 @emby_router.get("/Items/Intros")
-def items_intros(user: models.WebUser = Depends(get_emby_user)):
+def items_intros(user: models.WebUser = Depends(get_emby_user), request: Request = None, db: Session = Depends(get_db)):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "intros")
+    if _fwd is not None:
+        return _fwd
     return _empty_items()
 
 
@@ -4456,7 +4511,11 @@ def _filters_payload(db: Session) -> dict:
 @emby_router.get("/Items/Filters")
 @emby_router.get("/emby/Items/Filters2")
 @emby_router.get("/Items/Filters2")
-def items_filters(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def items_filters(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db), request: Request = None):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "filters")
+    if _fwd is not None:
+        return _fwd
     return _filters_payload(db)
 
 
@@ -4468,6 +4527,12 @@ def get_item_detail(
     db: Session = Depends(get_db),
     background_tasks: BackgroundTasks = None,  # noqa: FastAPI 只认裸 BackgroundTasks 注解做特殊注入
 ):
+    # Go readapi 灰度（第 2 步后半段·下）：命中即 Go 组装；本 handler 的
+    # probe 入队/预转存/first_play 预热均为后台旁路，转发时按
+    # go_readapi 副作用清单第 3/4/5 项跳过。
+    _fwd = _maybe_go_readapi(request, user, db, "detail")
+    if _fwd is not None:
+        return _fwd
     if item_id.isdigit():
         # People[].Id 是 emby_people 的行 id（数字串）；客户端点演员会来取详情
         person = db.query(em.EmbyPerson).filter(em.EmbyPerson.id == int(item_id)).first()
@@ -4719,6 +4784,10 @@ def _virtual_season_dto(item: em.MediaItem, season_number: int, ep_count: int,
 def get_seasons(item_id: str, request: Request,
                       user: models.WebUser = Depends(get_emby_user),
                       db: Session = Depends(get_db)):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "seasons")
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     # 合并家族认亲：分身行名下的季也属于本剧（分身名带年份后缀时
     # find_duplicate_ids 的归一化认亲对不上，真集常挂在分身的季下）。
@@ -4817,6 +4886,10 @@ def get_seasons(item_id: str, request: Request,
 def get_episodes(item_id: str, request: Request,
                        user: models.WebUser = Depends(get_emby_user),
                        db: Session = Depends(get_db)):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "episodes")
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     season_id = request.query_params.get("SeasonId")
     # 选集页预热锚点：有真实季行就暖该季第一集未看，否则暖本剧第一集未看。
@@ -5001,6 +5074,10 @@ def get_next_up(request: Request, user: models.WebUser = Depends(get_emby_user),
     （看过至少一集 / 有播放进度 / 有播放次数）的剧集，每部取第一集
     未看的单集，按该剧最近播放时间倒序。
     """
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "nextup")
+    if _fwd is not None:
+        return _fwd
     # G1-P1-2：Limit 钳制 200（原无上界；batch = max(limit*2, 32) 会随 limit 放大整轮扫描）
     limit = qlimit(request.query_params, default=20)
     # r50：补 StartIndex（此前翻页永远拿到同一批）；TotalRecordCount 取全部已开看剧集的
@@ -5150,6 +5227,10 @@ def get_next_up(request: Request, user: models.WebUser = Depends(get_emby_user),
 @emby_router.get("/Users/{user_id}/FavoriteItems")
 def get_favorites(request: Request, user: models.WebUser = Depends(get_emby_user),
                         db: Session = Depends(get_db)):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "favorites")
+    if _fwd is not None:
+        return _fwd
     # r50：补 Limit/StartIndex 分页（此前全量返回、无上界；与 _query_items 的钳制纪律一致）
     start = qstart(request.query_params)
     limit = qlimit(request.query_params, default=100)
@@ -5185,6 +5266,10 @@ def get_favorites(request: Request, user: models.WebUser = Depends(get_emby_user
 @emby_router.get("/Users/{user_id}/PlayedItems")
 def get_played_items(request: Request, user: models.WebUser = Depends(get_emby_user),
                            db: Session = Depends(get_db)):
+    # Go readapi 灰度（第 2 步后半段·下）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_readapi(request, user, db, "played")
+    if _fwd is not None:
+        return _fwd
     # r50：补 Limit/StartIndex 分页（此前全量返回、无上界；与 _query_items 的钳制纪律一致）
     start = qstart(request.query_params)
     limit = qlimit(request.query_params, default=100)
