@@ -443,6 +443,13 @@ const enableMerge = ref(false)
 // ---- 直出模式开关（N9-1）----
 /** 直出模式：本库 STRM 里的普通外链点播时直接跳转、服务器不中转（默认关） */
 const directPlay = ref(false)
+// ---- 库级元数据/海报语言（2026-11-29）----
+/** 元数据语言：'' = 跟随全站；只影响今后新刮/补图，不回溯存量 */
+const metadataLanguage = ref('')
+/** 海报语言：'' = 跟随全站 */
+const posterLanguageLib = ref('')
+/** 优先无文字海报：开时补图优先挑无文字海报做主海报（默认关） */
+const posterTextlessFirst = ref(false)
 /** 实时监听健康状况（降级原因要让人看见：默默不工作比报错更糟） */
 const fsWatchStatus = ref<Awaited<ReturnType<typeof fetchFsWatchStatus>> | null>(null)
 const fsWatchForThisLib = computed(() => {
@@ -510,6 +517,10 @@ function formFingerprint(): string {
     merge_same: mergeSame.value,
     enable_merge: enableMerge.value,
     direct_play: directPlay.value,
+    // 库级语言三项同理要进指纹：只改它们时也得让「保存」亮起来
+    metadata_language: metadataLanguage.value,
+    poster_language: posterLanguageLib.value,
+    poster_textless_first: posterTextlessFirst.value,
     chase: libForm.chase,
   })
 }
@@ -568,6 +579,10 @@ function openCreate() {
   // 展示合并开关回缺省：新建库不继承上一个库改过的值
   mergeSame.value = true
   enableMerge.value = false
+  // 库级语言回缺省：新建库不继承上一个库改过的值（'' = 跟随全站）
+  metadataLanguage.value = ''
+  posterLanguageLib.value = ''
+  posterTextlessFirst.value = false
   libFormVisible.value = true
   libFormFingerprintAtOpen.value = formFingerprint()
 }
@@ -584,6 +599,9 @@ coverRefreshMode.value = l.cover_refresh_mode ?? (l.cover_auto_regen === true ? 
   mergeSame.value = l.merge_same !== false
   enableMerge.value = l.enable_merge === true
   directPlay.value = l.direct_play === true
+  metadataLanguage.value = l.metadata_language || ''
+  posterLanguageLib.value = l.poster_language || ''
+  posterTextlessFirst.value = l.poster_textless_first === true
   if (!fsWatchStatus.value) void fetchFsWatchStatus().then((s) => { fsWatchStatus.value = s }).catch(() => undefined)
   if (coverTemplate.value) void loadCoverPreview()
   else { coverPreviewUrl.value = ''; coverPreviewError.value = '' }
@@ -685,6 +703,10 @@ async function saveForm(thenScan = false) {
         merge_same: mergeSame.value,
         enable_merge: enableMerge.value,
         direct_play: directPlay.value,
+        // 库级语言：'' 传 null = 跟随全站
+        metadata_language: metadataLanguage.value || null,
+        poster_language: posterLanguageLib.value || null,
+        poster_textless_first: posterTextlessFirst.value,
       })
       savedId = res.id
       const hasSource = pathEntries.length > 0
@@ -713,6 +735,11 @@ async function saveForm(thenScan = false) {
         merge_same: mergeSame.value,
         enable_merge: enableMerge.value,
         direct_play: directPlay.value,
+        // 库级语言：每次都显式传（'' → null 清空 = 跟随全站），
+        // 否则界面上改回「跟随全站」存不进去
+        metadata_language: metadataLanguage.value || null,
+        poster_language: posterLanguageLib.value || null,
+        poster_textless_first: posterTextlessFirst.value,
       })
       savedId = editingId
       ElMessage.success(res?.rescan_required
@@ -2645,6 +2672,63 @@ function typeLabel(t: string): string {
               <p v-else>读取中…</p>
               <p>所有启用库共用一份计划，开关与时间在本页「定时与刮削」标签里改。</p>
             </div>
+          </el-form>
+        </div>
+
+        <!-- 分组：元数据与海报语言（库级，2026-11-29） -->
+        <div class="settings-section">
+          <div class="settings-section-title">元数据与海报语言</div>
+          <p class="form-hint">
+            只管这一个库从 TMDB 取回来的文字与海报用什么语言。不填就是跟全站
+            设置走（在「定时与刮削」里改全站的）；只影响今后新刮和补图，
+            已经刮好的条目不会自动重刮。
+          </p>
+          <el-form label-position="top">
+            <el-form-item label="元数据语言">
+              <el-select
+                v-model="metadataLanguage"
+                style="width: 100%"
+                popper-class="lib-opt-popper"
+              >
+                <el-option label="跟随全站设置" value="" />
+                <el-option label="简体中文（zh-CN）" value="zh-CN" />
+                <el-option label="繁体中文（zh-TW）" value="zh-TW" />
+                <el-option label="English（en-US）" value="en-US" />
+                <el-option label="日本語（ja-JP）" value="ja-JP" />
+              </el-select>
+              <p class="field-help">
+                片名、简介、演员表这些文字用哪种语言取。不填 = 跟全站；
+                比如日剧库可以单独设成日语，片名简介就是日文原版。
+              </p>
+            </el-form-item>
+
+            <el-form-item label="海报语言">
+              <el-select
+                v-model="posterLanguageLib"
+                style="width: 100%"
+                popper-class="lib-opt-popper"
+              >
+                <el-option label="跟随全站设置" value="" />
+                <el-option label="跟随系统（用 TMDB 默认图）" value="system" />
+                <el-option label="原版海报（发行地语言）" value="original" />
+                <el-option label="中文海报" value="zh-CN" />
+              </el-select>
+              <p class="field-help">
+                补图时优先取哪种语言的海报。不填 = 跟全站。
+              </p>
+            </el-form-item>
+
+            <el-form-item label="优先无文字海报">
+              <el-switch
+                v-model="posterTextlessFirst"
+                active-text="开"
+                inactive-text="关"
+              />
+              <p class="field-help">
+                开着时，补图优先挑没有文字的海报做主海报（同一部片有无文字
+                版本才有效果）；没有无文字海报时照常用第一张。默认关。
+              </p>
+            </el-form-item>
           </el-form>
         </div>
 

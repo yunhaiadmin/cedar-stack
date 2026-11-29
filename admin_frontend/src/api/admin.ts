@@ -1279,6 +1279,9 @@ export const createLibrary = (data: {
   mount_ids?: number[]
   /** 刮削策略：missing_only（仅缺失时）/ 3m / 6m / 1y / all（全部重刮） */
   scrape_policy?: string
+  metadata_language?: string | null
+  poster_language?: string | null
+  poster_textless_first?: boolean
   /** 115 账号配置档：建库时就能绑，省得建完再进设置改一趟 */
   account_115_id?: number
   /** 归属服（留空 = 面板当前服）：内容隔离的边界 */
@@ -1315,6 +1318,9 @@ export const updateLibrary = (
     mount_ids?: number[]
     is_enabled?: boolean
     scrape_policy?: string
+  metadata_language?: string | null
+  poster_language?: string | null
+  poster_textless_first?: boolean
     /** 115 账号配置档：传 null 表示解绑（回退默认账号），省略则不修改 */
     account_115_id?: number | null
     /** 归属服：传 null 表示不标注（所有服可见），省略则不修改 */
