@@ -793,19 +793,37 @@ export interface TicketsPage {
   offset?: number
 }
 
+/** 工单（插件化批 1：内置插件 aetrix.tickets，管理侧经插件分发
+ * /api/admin/plugins/aetrix.tickets/ext/…；插件禁用/卸载时一律 404） */
 export const fetchTickets = (params: { status_filter?: string; keyword?: string; limit?: number; offset?: number } = {}) =>
-  get<TicketsPage | TicketRow[]>('/tickets', params)
+  get<TicketsPage | TicketRow[]>('/plugins/aetrix.tickets/ext/tickets', params)
 
 /** 工单状态 / 优先级调整 */
 export const updateTicket = (id: number, data: { status?: string; priority?: string; category?: string }) =>
-  put<{ success: boolean }>(`/tickets/${id}`, data)
+  put<{ success: boolean }>(`/plugins/aetrix.tickets/ext/tickets/${id}`, data)
 
-export const fetchTicketMessages = (id: number) => get<TicketMessageRow[]>(`/tickets/${id}/messages`)
+/** 会话消息：分发层对列表载荷统一包 {"data": [...]} 信封，这里解包 */
+export const fetchTicketMessages = (id: number) =>
+  get<{ data: TicketMessageRow[] }>(`/plugins/aetrix.tickets/ext/tickets/${id}/messages`)
+    .then((r) => (Array.isArray(r) ? r : r.data) as TicketMessageRow[])
 
 export const replyTicket = (id: number, data: { message: string; close_ticket?: boolean }) =>
-  post<{ success: boolean }>(`/tickets/${id}/reply`, data)
+  post<{ success: boolean }>(`/plugins/aetrix.tickets/ext/tickets/${id}/reply`, data)
 
-export const closeTicket = (id: number) => post<{ success: boolean }>(`/tickets/${id}/close`)
+export const closeTicket = (id: number) => post<{ success: boolean }>(`/plugins/aetrix.tickets/ext/tickets/${id}/close`)
+
+/** 插件启停状态（G4 落点：公开端点 GET /api/site/plugins）：
+ * 形状 {plugins: {id: {enabled, status}}}；失败回落空表，缺失的
+ * 插件按内置默认（启用）处理，不因状态接口故障误藏入口。 */
+export interface PluginStateEntry {
+  enabled: boolean
+  status: string
+}
+
+export const fetchPluginStates = () =>
+  getPublic<{ plugins: Record<string, PluginStateEntry> }>('/api/site/plugins')
+    .then((r) => r?.plugins || {})
+    .catch(() => ({} as Record<string, PluginStateEntry>))
 
 // ==================== 求片 =============
 /** 求片清单；`realm_id=0` = 全部服，不传 = 当前服 */

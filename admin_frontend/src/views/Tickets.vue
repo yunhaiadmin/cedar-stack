@@ -45,6 +45,8 @@ const columns: DataColumn[] = [
 const list = ref<TicketRow[]>([])
 const loading = ref(false)
 const loadError = ref('')
+/** 工单插件禁用/卸载时接口按断流口径回 404：整页换「功能已停用」空态 */
+const pluginDisabled = ref(false)
 const statusFilter = ref('')
 const keyword = ref('')
 const page = ref(1)
@@ -89,6 +91,7 @@ const metaSaving = ref(false)
 async function load() {
   loading.value = true
   loadError.value = ''
+  pluginDisabled.value = false
   lastKeyword = keyword.value.trim()
   try {
     const res: unknown = await fetchTickets({
@@ -108,7 +111,14 @@ async function load() {
       total.value = typeof env.total === 'number' ? env.total : list.value.length
     }
   } catch (e) {
-    loadError.value = e instanceof Error ? e.message : '加载失败'
+    const status = (e as { response?: { status?: number } })?.response?.status
+    if (status === 404) {
+      pluginDisabled.value = true
+      list.value = []
+      total.value = 0
+    } else {
+      loadError.value = e instanceof Error ? e.message : '加载失败'
+    }
   } finally {
     loading.value = false
   }
@@ -220,7 +230,13 @@ function statusBadge(status: string): string {
     </PageHeader>
 
     <SectionCard title="工单列表" :icon="Ticket" :meta="loading ? '' : `共 ${total} 条`" flush>
-      <div class="list-bar">
+      <EmptyState
+        v-if="pluginDisabled"
+        :icon="Ticket"
+        title="工单功能已停用"
+        description="工单插件已被禁用或卸载，历史工单数据仍保留；在插件管理里重新启用后即可继续处理。"
+      />
+      <div v-else class="list-bar">
         <FilterBar
           :filters="ticketFilterConfigs"
           :search="{ value: keyword, placeholder: '按标题 / 用户搜索', mode: 'debounced', debounceMs: 350 }"
@@ -236,6 +252,7 @@ function statusBadge(status: string): string {
       </div>
 
       <DataTable
+        v-if="!pluginDisabled"
         :rows="list"
         :columns="columns"
         :loading="loading"

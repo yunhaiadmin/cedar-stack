@@ -41,6 +41,31 @@ def get_branding(db: Session = Depends(get_db)):
     return branding_capability.public_info(db)
 
 
+@site_router.get("/plugins")
+def get_plugins(db: Session = Depends(get_db)) -> dict:
+    """插件启停状态（公开只读，G4 落点）：前端据此决定插件入口显隐
+    （如工单入口）。
+
+    形状 ``{"plugins": {id: {"enabled": bool, "status": str}}}``，
+    覆盖全部已登记插件（含已卸载墓碑）。读注册表失败一律回落
+    ``{"plugins": {}}``——调用方对缺失 id 按「内置默认」处理，
+    公开端点绝不能 500 拖垮前端启动。
+    """
+    try:
+        from backend.plugins import registry
+
+        plugins = {}
+        for row in registry.list_rows(db):
+            plugins[row.id] = {
+                "enabled": row.status == registry.STATUS_ENABLED,
+                "status": row.status,
+            }
+        return {"plugins": plugins}
+    except Exception:
+        logger.warning("读取插件状态失败，按空表回落", exc_info=True)
+        return {"plugins": {}}
+
+
 @site_router.get("/web-softdecode")
 def get_web_softdecode(db: Session = Depends(get_db)) -> dict:
     """网页软解开关（公开，只读下发一个布尔值）

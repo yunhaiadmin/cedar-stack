@@ -412,8 +412,10 @@ def test_builtin_bootstrap_registers_four_pilots(db, host_env):
 
     result = host_env.bootstrap(db, start_tasks=False)
     ids = {entry["manifest"]["id"] for entry in BUILTIN_MANIFESTS}
+    # 四个一期试点 + 批 1 工单（aetrix.tickets）
     assert ids == {"aetrix.proactive-notify", "aetrix.tg-rankpush",
-                   "aetrix.tg-updatedigest", "aetrix.meta-bangumi"}
+                   "aetrix.tg-updatedigest", "aetrix.meta-bangumi",
+                   "aetrix.tickets"}
     assert set(result["loaded"]) == ids
     rows = {row.id: row for row in registry.list_rows(db)}
     assert set(rows) == ids

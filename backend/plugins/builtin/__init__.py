@@ -77,6 +77,28 @@ _ENTRIES = [
         },
         "module": "backend.plugins.builtin.meta_bangumi",
     },
+    {
+        "manifest": {
+            "id": "aetrix.tickets",
+            "name": "工单",
+            "version": "1.0.0",
+            "core_api": ">=1.1 <2.0",
+            "runtime": "inprocess",
+            "description": "用户反馈工单整套（提单/回复/关单与管理端处理），"
+                           "插件化批 1 自 core 的 user/admin 路由迁入；"
+                           "业务表 tickets / ticket_messages 原地不动。",
+            "author": "Aetrix",
+            "capabilities": ["routes", "events"],
+            "permissions": ["events:ticket.created",
+                            "events:ticket.replied", "notify:staff",
+                            "notify:user", "core:users.read",
+                            "core:audit"],
+            "config_spec": [],
+            "data_scope": ["tickets", "ticket_messages"],
+            "default_enabled": True,
+        },
+        "module": "backend.plugins.builtin.tickets",
+    },
 ]
 
 BUILTIN_MANIFESTS = _ENTRIES

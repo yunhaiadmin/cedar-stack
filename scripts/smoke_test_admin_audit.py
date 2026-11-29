@@ -18,9 +18,12 @@
 每个都必须能被 ``lookup()`` 解析出动作名（具体动作或回落动作），否则新增端点就会静默丢失审计。
 
 **另一半是中间件管不到的**：``/api/admin/*`` 的其它域靠端点自己调 ``_audit(...)``，
-而「记得」不是一种机制。第 9 节就盯这条容易漏的路——``POST /api/admin/tickets/{id}/close``
-关单并推送用户却一条审计都不写（两个兄弟端点都写了）。这条路的**静态**覆盖由
-``scripts/check_admin_audit_coverage.py`` 守，本文件证明它**真的落库**（含重复关单要能看出
+而「记得」不是一种机制。第 9 节就盯这条容易漏的路——关单并推送用户却一条审计
+都不写（两个兄弟端点都写了）。工单插件化（批 1）后关单走插件分发
+``POST /api/admin/plugins/aetrix.tickets/ext/tickets/{id}/close``，插件经
+ctx.core 写回同一条 ``close_ticket`` 审计；分发层另有一条
+``plugin_admin_dispatch`` 宿主审计（在插件审计之后落），故本节按动作名取
+最新一条 ``close_ticket`` 断言。本文件证明它**真的落库**（含重复关单要能看出
 是谁又点了一次、能力测试的 payload 不得进日志）。
 
 用法：python scripts/smoke_test_admin_audit.py
@@ -90,6 +93,13 @@ def admin_logs() -> list[dict]:
 
 def latest() -> dict | None:
     rows = admin_logs()
+    return rows[-1] if rows else None
+
+
+def latest_action(action: str) -> dict | None:
+    """按动作名取最新一条审计（插件分发会在业务审计之后再落一条宿主
+    plugin_admin_dispatch，latest() 取到的不再是业务审计本身）。"""
+    rows = [r for r in admin_logs() if r.get("action") == action]
     return rows[-1] if rows else None
 
 
@@ -328,9 +338,10 @@ check("审计落库了（不是只打了日志）", gone == 1, f"{gone} 条")
 
 # ==================== 9. 非 emby 域：端点自己写 _audit 的那条路 ====================
 # 中间件只管 `/api/admin/emby/*`；其它管理域靠端点自己调用 `_audit(...)`。
-# 这一节盯住的就是那条容易漏的路：`POST /api/admin/tickets/{id}/close` 关单并推送用户，
-# 此前一条审计都不写（两个兄弟端点都写了）——用户收到通知，运营查不到是谁关的。
-# 静态覆盖由 `scripts/check_admin_audit_coverage.py` 守，这里证明**真的落库**。
+# 这一节盯住的就是那条容易漏的路：关单并推送用户，此前一条审计都不写
+# （两个兄弟端点都写了）——用户收到通知，运营查不到是谁关的。工单插件化后
+# 关单端点在插件里（分发路径 /api/admin/plugins/aetrix.tickets/ext/…），
+# 审计由插件经 ctx.core 写回原动作名，这里证明**真的落库**。
 print("\n=== 9. 其它管理域（手动 _audit）===")
 
 with SessionLocal() as db:
@@ -339,9 +350,9 @@ with SessionLocal() as db:
     db.commit()
     ticket_id = ticket.id
 
-r = client.post(f"/api/admin/tickets/{ticket_id}/close", headers=H_ADMIN)
+r = client.post(f"/api/admin/plugins/aetrix.tickets/ext/tickets/{ticket_id}/close", headers=H_ADMIN)
 check("关工单 → 200", r.status_code == 200, f"HTTP {r.status_code} {r.text[:100]}")
-row = latest()
+row = latest_action("close_ticket")
 check("关工单留下审计（此前查不到是谁关的）",
       (row or {}).get("action") == "close_ticket" and (row or {}).get("target_type") == "ticket",
       str(row and (row["action"], row["target_type"])))
@@ -352,12 +363,12 @@ check("首次关单标记 already_closed=False",
       (row or {}).get("details", {}).get("already_closed") is False,
       str(row and row["details"]))
 
-r = client.post(f"/api/admin/tickets/{ticket_id}/close", headers=H_ADMIN)
+r = client.post(f"/api/admin/plugins/aetrix.tickets/ext/tickets/{ticket_id}/close", headers=H_ADMIN)
 check("重复关单也留审计（能看出是谁又点了一次）",
-      (latest() or {}).get("action") == "close_ticket", str((latest() or {}).get("action")))
+      (latest_action("close_ticket") or {}).get("action") == "close_ticket", str((latest() or {}).get("action")))
 check("重复关单标记 already_closed=True",
-      (latest() or {}).get("details", {}).get("already_closed") is True,
-      str((latest() or {}).get("details")))
+      (latest_action("close_ticket") or {}).get("details", {}).get("already_closed") is True,
+      str((latest_action("close_ticket") or {}).get("details")))
 
 # 能力测试不改配置，但**真的会发出去东西**（邮件 / Telegram 真实投递），
 # 所以同样留审计，但只记能力名与结果——payload 里可能带收件人与凭据。

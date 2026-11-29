@@ -156,10 +156,10 @@ def test_p1b2_locked_db_keys_roundtrip(tmp_path):
 # ---------- F-P1-26/27/28：工单/求片 ----------
 
 def test_p1b2_ticket_create_single_txn():
-    """F-P1-26: create_ticket 用 flush 而非中间 commit。"""
+    """F-P1-26: 建单用 flush 而非中间 commit（工单插件化后守插件实现）。"""
     import inspect
-    from backend.api import user as user_api
-    src = inspect.getsource(user_api.create_ticket)
+    from backend.plugins.builtin import tickets as tickets_plugin
+    src = inspect.getsource(tickets_plugin.svc_create_ticket)
     # _create 内只有一次 commit（flush 不算）
     create_src = src[src.find("def _create"):]
     assert "db.flush()" in create_src
@@ -167,10 +167,10 @@ def test_p1b2_ticket_create_single_txn():
 
 
 def test_p1b2_reply_conditional_update():
-    """F-P1-27: 回复用条件 UPDATE（WHERE status != 'closed'）。"""
+    """F-P1-27: 回复用条件 UPDATE（WHERE status != 'closed'，插件实现）。"""
     import inspect
-    from backend.api import user as user_api
-    src = inspect.getsource(user_api.reply_ticket)
+    from backend.plugins.builtin import tickets as tickets_plugin
+    src = inspect.getsource(tickets_plugin.svc_user_reply)
     assert 'models.Ticket.status != "closed"' in src
     assert "synchronize_session=False" in src
 
