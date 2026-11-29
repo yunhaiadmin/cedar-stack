@@ -362,6 +362,22 @@ def http_seed(db):
             "manual_id": manual.id, "outro_id": outro.id}
     yield data
     _cleanup_items(db, lib)
+    # 共享测试库里可能残留指向这两个 id 的站内信/线路偏好孤行：别的用例
+    # bulk 删用户后消息行留了下来，而 SQLite 会复用已删用户的 id，新用户
+    # 恰好拿到它，就在 backref 集合里“继承”了这些孤行。直接 ORM 删用户
+    # 时 SQLAlchemy 会把孤行外键置 NULL，但 station_messages.to_user_id
+    # 与 user_play_lines.user_id 都是 NOT NULL，teardown commit 就炸
+    # IntegrityError（#572/#574 冒烟红过同一项）。先按 id 精准删掉这些
+    # 行（synchronize_session=False，不碰 identity map），再删用户就
+    # 不会再触发置空。
+    user_ids = [viewer.id, admin.id]
+    db.query(base_models.StationMessage).filter(
+        (base_models.StationMessage.to_user_id.in_(user_ids))
+        | (base_models.StationMessage.from_user_id.in_(user_ids))
+    ).delete(synchronize_session=False)
+    db.query(base_models.UserPlayLine).filter(
+        base_models.UserPlayLine.user_id.in_(user_ids)
+    ).delete(synchronize_session=False)
     for u in (viewer, admin):
         row = db.query(base_models.WebUser).filter_by(id=u.id).first()
         if row:
