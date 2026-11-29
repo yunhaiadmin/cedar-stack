@@ -372,6 +372,13 @@ def handle_request(db, tg_user: dict, chat_id: int, args: str) -> str:
         return "片名太长，请控制在 255 个字符以内。"
     request = MediaSeekRequest(movie_name=name, year=year, type="movie", note=note)
     try:
+        # 求片插件状态感知（插件化批 2 / design-4 S12）：插件禁用/
+        # 卸载时回停用文案；未登记（批 3 前）恒放行，行为不变。
+        from backend.plugins import registry
+
+        if not registry.plugin_face_enabled(
+                db, registry.SEEK_CENTER_PLUGIN_ID):
+            return "⛔ 求片功能已停用。"
         from backend import media_seek
         if not media_seek.seek_enabled(db):
             return "⛔ 求片功能目前已关闭。"
@@ -446,6 +453,12 @@ def handle_login(db, tg_user: dict, chat_id: int, args: str):
 
 def handle_request_board(db, tg_user: dict, chat_id: int, args: str) -> str:
     """群运营求片榜：只展示片名和热度，不泄露申请人身份。"""
+    # 求片插件状态感知（插件化批 2 / design-4 S12）：禁用/卸载时
+    # 榜单回停用提示；未登记（批 3 前）恒放行，行为不变。
+    from backend.plugins import registry
+
+    if not registry.plugin_face_enabled(db, registry.SEEK_CENTER_PLUGIN_ID):
+        return layout.card(layout.title("求片榜"), [layout.row("🔥", "当前榜单", "求片功能已停用")])
     # Step 1：榜单按加权附议和排（行文案仍显原始人数，不泄露投票人身份）
     from backend import media_seek
     rows = (

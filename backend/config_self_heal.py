@@ -318,6 +318,9 @@ def collect_system_config_defaults() -> list[tuple[str, str, str]]:
     ])
 
     # 7.7 求片中心：每日额度（规则与默认值都在 backend/media_seek.py）
+    # 注意：本段键在 heal 时按「键在位才注册」过滤（见
+    # _drop_absent_seek_defaults）——清单照旧全列，补种只对行已
+    # 在位的键生效，正式摘除留插件化批 3。
     from backend import media_seek
     items.append((media_seek.CONFIG_DAILY_LIMIT, str(media_seek.DEFAULT_DAILY_LIMIT),
                   "用户每日求片上限（超过当天不能再提交）"))
@@ -547,11 +550,45 @@ DEAD_CONFIG_KEYS = (
 )
 
 
+def _seek_default_keys() -> set[str]:
+    """求片中心在自愈清单里注册的配置键（7.7 段，与 media_seek
+    常量同源，不许在此再写一份字面清单）。"""
+    from backend import media_seek
+
+    return {
+        media_seek.CONFIG_DAILY_LIMIT,
+        media_seek.CONFIG_MONTHLY_PAID,
+        media_seek.CONFIG_ENABLED,
+        media_seek.CONFIG_VOTE_ENABLED,
+        media_seek.CONFIG_NOTIFY_VOTERS,
+        media_seek.CONFIG_AUTO_APPROVE,
+        media_seek.CONFIG_FULFILL_INTERVAL,
+    }
+
+
+def _drop_absent_seek_defaults(db, items):
+    """求片键「键在位才注册」（插件化批 2 预备 / design-4 S14）：
+    SystemConfig 行已在位的求片键照旧（_insert_missing 本就跳过
+    已有行），行不在位的求片键不再补种默认值——批 3 求片配置
+    迁入插件后，核心自愈不许把旧键重新种回库里。其余键不变。"""
+    from backend import models
+
+    seek_keys = _seek_default_keys()
+    existing = {
+        row[0]
+        for row in db.query(models.SystemConfig.key)
+        .filter(models.SystemConfig.key.in_(list(seek_keys))).all()
+    }
+    return [it for it in items
+            if it[0] not in seek_keys or it[0] in existing]
+
+
 def heal_system_config(db) -> list[str]:
     """SystemConfig 自愈：DB 里没有的 key 插入默认值行；返回补了的 key 列表。"""
     from sqlalchemy.exc import IntegrityError
 
     items = collect_system_config_defaults()
+    items = _drop_absent_seek_defaults(db, items)
     try:
         healed = _insert_missing(db, items)
     except IntegrityError:

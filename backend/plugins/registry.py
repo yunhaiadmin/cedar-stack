@@ -106,6 +106,31 @@ def is_enabled(db: Optional[Session], plugin_id: str) -> bool:
     return plugin_id in _builtin_ids()
 
 
+#: 求片插件 id（批 3 正式登记为内置插件；批 2 起核心侧消费面
+#: 先行按此 id 做状态感知，见 plugin_face_enabled）。
+SEEK_CENTER_PLUGIN_ID = "aetrix.seek-center"
+
+
+def plugin_face_enabled(db: Optional[Session], plugin_id: str) -> bool:
+    """核心侧消费面的插件状态感知（插件化批 2 / design-4 S12/S13/
+    S15）：给尚未登记为插件的存量功能面（首页求片格、想看商店
+    面、TG 求片命令等）预备的启停判据。
+
+    与 is_enabled 的区别只在「无行」：is_enabled 对未进内置清单
+    的 id 按未启用（防包插件删行复活）；消费面在插件正式登记前
+    注册表里根本没有行，用 is_enabled 会把存量功能误关。故消费
+    面口径为：有行看 status（enabled 才开，disabled/uninstalled/
+    error 都算关），无行一律开，判定异常放行。插件正式登记后
+    必然有行，两种口径对该 id 完全等价。"""
+    try:
+        status = plugin_status(db, plugin_id)
+    except Exception:  # noqa: BLE001 — 判定失败不许把存量功能误关
+        return True
+    if status is None:
+        return True
+    return status == STATUS_ENABLED
+
+
 # ---------------- 注册表 CRUD ----------------
 
 def get_row(db: Session, plugin_id: str) -> Optional[models.PluginRegistry]:

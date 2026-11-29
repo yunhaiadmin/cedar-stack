@@ -17,7 +17,9 @@
 - 配置全走 SystemConfig 家族 ``mp_episode_fill``（管理端缺集
   清单页有卡）：MP 地址、token（密钥，只进请求头、绝不进日志
   与 attempt 账）、总开关（默认关，开试点由管理员手动开）、
-  每日发起上限、同剧同季冷却。
+  每日发起上限、同剧同季冷却。凭据解析与 MP 客户端归核心
+  服务 ``backend.mp_manual``（插件化批 2 收编，全站只此一处
+  读取凭据；本模块只经它拿配置与客户端）。
 - 缺集事实只认台账（emby_missing_episode_records，status=open
   的 missing_detail）；身份以 MP media 接口的权威 title/year/
   tmdb_id 复核，tmdb 对不上整部跳过记 error。
@@ -48,10 +50,22 @@ from datetime import datetime, time as dtime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-import httpx
 from sqlalchemy import func
 
 from backend.emby_server import models as em
+# MP 手动通道（配置解析/凭据/客户端）已收编核心 backend.mp_manual
+# （插件化批 2 / design-4 S8）：此处导入并再导出 MpClient、MpError、
+# MP_FILL_CONFIG_DEFAULTS、mp_fill_config_payload，保住存量引用面
+# （测试与 admin_missing_episodes 仍从本模块取）；本模块不许再
+# 直接读两件凭据键——凭据只许 mp_manual 一处读（专项测试钉住）。
+from backend.mp_manual import (
+    MP_FILL_CONFIG_DEFAULTS,
+    MpClient,
+    MpError,
+    client_from_config,
+    missing_credential,
+    mp_fill_config_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,128 +98,8 @@ BUSY_PLAYS_5MIN = 30
 LOAD_RATIO_LIMIT = 0.85
 
 
-# ---------------------------------------------------------------------------
-# 配置（SystemConfig 家族 mp_episode_fill；与 config_schema 同口径）
-# ---------------------------------------------------------------------------
-
-MP_FILL_CONFIG_DEFAULTS: dict = {
-    "mp_download_base": "",  # 地址只许管理端配置；代码默认必须为空，
-    # 未配即失败关闭（L-027：真实地址不许写死进公开仓）
-    "mp_download_token": "",
-    "mp_episode_fill_enabled": False,
-    "mp_episode_fill_daily_cap": 10,
-    "mp_episode_fill_cooldown_hours": 24,
-}
-
-
-def _raw_config(db) -> dict:
-    from backend.integrations import store
-
-    defaults = {
-        key: ("true" if value is True else "false" if value is False
-              else str(value))
-        for key, value in MP_FILL_CONFIG_DEFAULTS.items()
-    }
-    try:
-        return store.get_values(db, list(MP_FILL_CONFIG_DEFAULTS), defaults)
-    except Exception:  # noqa: BLE001 配置层异常不许把工人打成 500
-        logger.warning("MP 补集配置读取失败，回落代码默认", exc_info=True)
-        return defaults
-
-
-def mp_fill_config_payload(db) -> dict:
-    """补集通道配置生效值（类型化）：管理端 GET 与工人共用这一
-    份解析，不许两处各解析一遍。注意返回值含 token 原文，只许
-    工人内部用；管理端出口必须先脱敏（见 admin_missing_episodes）。"""
-    raw = _raw_config(db)
-    out: dict = {}
-    for key, default in MP_FILL_CONFIG_DEFAULTS.items():
-        value = raw.get(key, "")
-        if isinstance(default, bool):
-            out[key] = str(value).strip().lower() == "true"
-        elif isinstance(default, int):
-            try:
-                out[key] = int(str(value).strip())
-            except (TypeError, ValueError):
-                out[key] = default
-        else:
-            out[key] = str(value) if value not in (None, "") else default
-    return out
-
-
-# ---------------------------------------------------------------------------
-# MP 客户端（手动通道：media 核身份 / 标题搜种 / 发起下载）
-# ---------------------------------------------------------------------------
-
-class MpError(Exception):
-    """MP 调用失败（网络、HTTP 非 2xx、信封 success=false）。"""
-
-
-class MpClient:
-    """MoviePilot 手动下载通道客户端。
-
-    只用三个已实证的端点，全部不查媒体库库存：
-    - GET  /api/v1/media/{tmdbid}?type_name=电视剧
-      &media_source=themoviedb → 信封 data 是权威媒体信息；
-    - GET  /api/v1/search/title?keyword=... → data 是结果数组，
-      每项顶层带 torrent_info；
-    - POST /api/v1/download/ {media_in, torrent_in} →
-      data.download_id。
-    token 只进 X-API-Key 请求头，绝不写日志/异常文本。
-    """
-
-    def __init__(self, base_url: str, token: str, http=None,
-                 timeout: float = 30.0):
-        self._base = (base_url or "").strip().rstrip("/")
-        self._token = token or ""
-        self._http = http if http is not None else httpx.Client(
-            timeout=timeout)
-
-    def _request(self, method: str, path: str, **kwargs):
-        if not self._base:
-            raise MpError("MP 地址未配置")
-        try:
-            resp = self._http.request(
-                method, f"{self._base}{path}",
-                headers={"X-API-Key": self._token}, **kwargs)
-        except httpx.HTTPError as exc:
-            raise MpError(f"MP 请求失败：{type(exc).__name__}") from exc
-        if resp.status_code >= 400:
-            raise MpError(f"MP HTTP {resp.status_code}")
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            raise MpError("MP 响应非 JSON") from exc
-        if not isinstance(payload, dict) or payload.get("success") is not True:
-            message = ""
-            if isinstance(payload, dict):
-                message = str(payload.get("message") or "")[:120]
-            raise MpError(f"MP 返回失败：{message}" if message
-                          else "MP 返回失败")
-        return payload.get("data")
-
-    def get_media(self, tmdb_id) -> Optional[dict]:
-        """按 TMDB 号取权威媒体信息；MP 侧没有返回 None。"""
-        data = self._request(
-            "GET", f"/api/v1/media/{int(tmdb_id)}",
-            params={"type_name": "电视剧",
-                    "media_source": "themoviedb"})
-        return data if isinstance(data, dict) else None
-
-    def search_title(self, keyword: str) -> list:
-        """按标题搜种；返回结果数组（每项带 torrent_info）。"""
-        data = self._request(
-            "GET", "/api/v1/search/title", params={"keyword": keyword})
-        return data if isinstance(data, list) else []
-
-    def start_download(self, media_in: dict, torrent_in: dict) -> str:
-        """发起手动下载，返回 download_id（取不到回空串）。"""
-        data = self._request(
-            "POST", "/api/v1/download/",
-            json={"media_in": media_in, "torrent_in": torrent_in})
-        if isinstance(data, dict):
-            return str(data.get("download_id") or "")
-        return ""
+# 配置与 MP 客户端已收编 backend.mp_manual（见文件头导入处说明）；
+# 本模块只剩选种口径与工人本体。
 
 
 # ---------------------------------------------------------------------------
@@ -353,10 +247,6 @@ def _default_session_factory():
     return SessionLocal
 
 
-def _default_client_factory(cfg):
-    return MpClient(cfg["mp_download_base"], cfg["mp_download_token"])
-
-
 _circuit_until = 0.0
 _circuit_lock = threading.Lock()
 
@@ -445,11 +335,14 @@ def fill_once(session_factory=None, cfg=None, client_factory=None,
             if not cfg["mp_episode_fill_enabled"]:
                 stats["reason"] = "disabled"
                 return stats
-            if not str(cfg.get("mp_download_token") or "").strip():
+            # 凭据缺失判定走核心单点（mp_manual.missing_credential，
+            # 先 token 后地址）；判定在建客户端之前，未配时工厂零调用。
+            missing = missing_credential(cfg)
+            if missing == "token":
                 stats["reason"] = "not_configured"
                 logger.info("MP 补集通道未配 token，本轮跳过")
                 return stats
-            if not str(cfg.get("mp_download_base") or "").strip():
+            if missing == "base":
                 stats["reason"] = "not_configured"
                 logger.info("MP 补集通道未配地址，本轮跳过")
                 return stats
@@ -463,7 +356,7 @@ def fill_once(session_factory=None, cfg=None, client_factory=None,
                 stats["reason"] = "busy"
                 return stats
             stats["ran"] = True
-            client = (client_factory or _default_client_factory)(cfg)
+            client = (client_factory or client_from_config)(cfg)
             cap = max(0, int(cfg["mp_episode_fill_daily_cap"]))
             remaining = cap - _started_today(db, now)
             if remaining <= 0:

@@ -374,13 +374,17 @@ def test_ctx_core_facade_surface(db, host_env):
                  "tmdb", "library", "servers", "mp_manual", "notify",
                  "audit", "users"):
         assert hasattr(core, name), name
-    # MP 手动通道批 0 只是占位：调用必须响亮报未收编，不许静默假成功
-    with pytest.raises(core_api.CoreCapabilityUnavailable):
+    # MP 手动通道批 2 已收编核心 backend.mp_manual（批 0 时此处是
+    # 占位、断言 CoreCapabilityUnavailable）：测试库未配凭据时
+    # 调用必须响亮报 MpError，不许静默假成功
+    from backend import mp_manual
+
+    with pytest.raises(mp_manual.MpError):
         core.mp_manual.media(db, 1)
-    with pytest.raises(core_api.CoreCapabilityUnavailable):
+    with pytest.raises(mp_manual.MpError):
         core.mp_manual.search_title(db, "片名")
-    with pytest.raises(core_api.CoreCapabilityUnavailable):
-        core.mp_manual.start_download(db, 1)
+    with pytest.raises(mp_manual.MpError):
+        core.mp_manual.start_download(db, {}, {})
 
 
 def test_core_facade_reads(db, host_env):
