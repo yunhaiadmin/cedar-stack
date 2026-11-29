@@ -55,6 +55,7 @@ from backend.emby_server.scanner import (
     scan_runs_payload,
 )
 from backend.emby_server import facets
+from backend.emby_server import library_covers
 from backend.emby_server import image_store
 from backend.emby_server import mounts as mount_lib
 from backend.emby_server import mount_sources
@@ -1642,6 +1643,8 @@ class LibraryCreate(BaseModel):
     cover_subtitle: str | None = None
     # 新片入库后自动重生成封面（默认关）
     cover_auto_regen: bool = False
+    # 封面刷新档位：off / on_new / daily；传了优先于 cover_auto_regen
+    cover_refresh_mode: str | None = None
     # 扫描策略开关（v2.44.0，默认开）
     incremental_scan: bool = True
     fs_watch: bool = True
@@ -1672,6 +1675,7 @@ class LibraryUpdate(BaseModel):
     cover_title: str | None = None
     cover_subtitle: str | None = None
     cover_auto_regen: bool | None = None
+    cover_refresh_mode: str | None = None
     # 扫描策略开关（v2.44.0）：不传 = 不修改
     incremental_scan: bool | None = None
     fs_watch: bool | None = None
@@ -1973,6 +1977,10 @@ def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session =
             "cover_title": lib.cover_title,
             "cover_subtitle": lib.cover_subtitle,
             "cover_auto_regen": bool(getattr(lib, "cover_auto_regen", False)),
+            # 封面来源与刷新档位（Nova 借鉴·封面线）：后端按标记/现状现推，
+            # 前端只展示与回填，不自己推断（推断规则在 library_covers）
+            "cover_source": library_covers.cover_source_of(lib),
+            "cover_refresh_mode": library_covers.cover_refresh_mode_of(lib),
             # 扫描策略开关（v2.44.0）：老库没值时按默认「都开」处理，与升级前行为一致
             "incremental_scan": getattr(lib, "incremental_scan", True) is not False,
             "fs_watch": getattr(lib, "fs_watch", True) is not False,
@@ -2186,7 +2194,10 @@ def create_library(req: LibraryCreate, staff: models.WebUser = Depends(require_s
         realm_id=realm_id, node_id=node_id,
         cover_template=req.cover_template, cover_title=req.cover_title,
         cover_subtitle=req.cover_subtitle,
-        cover_auto_regen=bool(req.cover_auto_regen),
+        cover_auto_regen=_resolve_cover_refresh(
+            req.cover_refresh_mode, req.cover_auto_regen)[1],
+        cover_refresh_mode=_resolve_cover_refresh(
+            req.cover_refresh_mode, req.cover_auto_regen)[0],
         incremental_scan=bool(req.incremental_scan),
         fs_watch=bool(req.fs_watch),
         merge_same=bool(req.merge_same),
@@ -2203,6 +2214,25 @@ def create_library(req: LibraryCreate, staff: models.WebUser = Depends(require_s
     db.commit()
     db.refresh(lib)
     return {"success": True, "id": lib.id, "guid": lib.guid}
+
+
+def _resolve_cover_refresh(mode, auto_regen):
+    """封面刷新档位归一：显式档位优先，只给老开关时映射 on_new/off。
+
+    返回 (mode, cover_auto_regen)：老开关与档位同步（只有 on_new 为真），
+    让仍读 cover_auto_regen 的代码与档位口径一致。档位非法 → 400。
+    """
+    if mode is not None:
+        mode = str(mode).strip()
+        if mode not in (library_covers.COVER_REFRESH_OFF,
+                        library_covers.COVER_REFRESH_ON_NEW,
+                        library_covers.COVER_REFRESH_DAILY):
+            raise HTTPException(status_code=400,
+                                detail="封面刷新档位必须是 off / on_new / daily 之一")
+        return mode, mode == library_covers.COVER_REFRESH_ON_NEW
+    if auto_regen:
+        return library_covers.COVER_REFRESH_ON_NEW, True
+    return library_covers.COVER_REFRESH_OFF, False
 
 
 @admin_emby_router.post("/libraries/{lib_id}/cover")
@@ -2232,6 +2262,8 @@ def upload_library_cover(
         os.replace(temporary, target)
         old_cover = lib.cover_path
         lib.cover_path = relative_path
+        # 来源落标记：管理员直传，自动路径（重拼/换组）从此无条件跳过它
+        lib.cover_source = library_covers.COVER_SOURCE_UPLOAD
         db.commit()
     except Exception:
         db.rollback()
@@ -2314,6 +2346,7 @@ def remove_library_cover(
         raise HTTPException(status_code=404, detail="媒体库不存在")
     old_cover = lib.cover_path
     lib.cover_path = None
+    lib.cover_source = None
     db.commit()
     _remove_library_cover(old_cover)
     return {"success": True}
@@ -2362,10 +2395,14 @@ def update_library(lib_id: int, req: LibraryUpdate, staff: models.WebUser = Depe
         lib.cover_title = req.cover_title or None
     if "cover_subtitle" in req.model_fields_set:
         lib.cover_subtitle = req.cover_subtitle or None
-    if "cover_auto_regen" in req.model_fields_set:
-        # 没选封面样式时这个开关是空转的，但不拦着存：扫描侧的 _cover_autogen_after_scan
-        # 会自己跳过（没有可复用的样式，重画必然失败），没必要为此拒绝保存整个表单
-        lib.cover_auto_regen = bool(req.cover_auto_regen)
+    if "cover_refresh_mode" in req.model_fields_set or "cover_auto_regen" in req.model_fields_set:
+        # 没选封面样式时档位是空转的，但不拦着存：自动路径会自己跳过
+        # （没有可复用的样式，重画必然失败），没必要为此拒绝保存整个表单
+        mode, auto = _resolve_cover_refresh(
+            req.cover_refresh_mode if "cover_refresh_mode" in req.model_fields_set else None,
+            req.cover_auto_regen)
+        lib.cover_refresh_mode = mode
+        lib.cover_auto_regen = auto
     if req.incremental_scan is not None:
         lib.incremental_scan = bool(req.incremental_scan)
     if req.fs_watch is not None:

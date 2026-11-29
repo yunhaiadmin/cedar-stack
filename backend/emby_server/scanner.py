@@ -6635,7 +6635,9 @@ def begin_scan(db: Session, library: emby_models.Library,
 
 
 def _cover_autogen_after_scan(db: Session, library, stats: dict) -> None:
-    """新片入库后自动重生成封面（``Library.cover_auto_regen`` 开了才做）
+    """新片入库后自动重生成封面（刷新档位为 ``on_new`` 才做；
+    档位口径见 ``library_covers.cover_refresh_mode_of``，历史行按
+    ``Library.cover_auto_regen`` 现推）
 
     三个提前返回都是刻意的：
 
@@ -6649,9 +6651,16 @@ def _cover_autogen_after_scan(db: Session, library, stats: dict) -> None:
     线程按库合并执行（见 ``library_cover.enqueue_cover_regeneration``），封面慢、
     失败或根本没有海报，都不会把一轮扫描的结果拖下水。
     """
-    if not getattr(library, "cover_auto_regen", False):
+    from backend.emby_server import library_covers
+
+    # 档位不是 on_new 就不归这里管：off 不动、daily 归每日换组调度
+    if library_covers.cover_refresh_mode_of(library) != library_covers.COVER_REFRESH_ON_NEW:
         return
     if not getattr(library, "cover_template", ""):
+        return
+    if library_covers.has_manual_cover(library):
+        # 手传封面受保护（Nova 借鉴·封面保护）：自动更新无条件跳过；
+        # worker 队列侧还有第二道闸，这里不排队连渲染线程都不惊动
         return
     if not int((stats or {}).get("added") or 0):
         return

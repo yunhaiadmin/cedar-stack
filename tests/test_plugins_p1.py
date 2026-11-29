@@ -522,13 +522,14 @@ def test_background_task_registry_shape():
         "fs_watcher", "list_projection", "item_sort_projection",
         "variant_availability_probe", "drive_cred_maintenance",
         "cover_mirror", "transfer_variant", "episode_still_worker",
-        "plugins_host",
+        "plugins_host", "cover_daily_rotation",
     ]
     # monolith 子集 = 旧 main.py lifespan 的非 api 名单（顺序一致）
     assert monolith == [
         "janitor", "sa_premint", "enrich_worker", "probe_worker",
         "license_client", "reminders", "system_alerts", "auto_scan",
         "dynamic_library", "change_watcher", "fs_watcher",
+        "cover_daily_rotation",
     ]
 
 

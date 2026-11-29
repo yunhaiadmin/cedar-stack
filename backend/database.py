@@ -830,6 +830,10 @@ def _auto_migrate():
             ("cover_subtitle", "VARCHAR(100)", "NULL"),
             # v2.43.1 新片入库后自动重生成封面；老库补列后为 0（关闭），行为与升级前一致
             ("cover_auto_regen", "BOOLEAN", "0"),
+            # 封面来源标记与刷新档位（Nova 借鉴·封面线）：老库补列后为 NULL，
+            # 读时按现状现推（有样式 = generated / 开关开 = on_new），行为与升级前一致
+            ("cover_source", "VARCHAR(20)", "NULL"),
+            ("cover_refresh_mode", "VARCHAR(20)", "NULL"),
             # v2.44.0 每库扫描开关；老库补列后分别为 1（增量）与 1（实时监听），
             # 即与升级前行为一致：本来就是有增量、有追新的
             ("incremental_scan", "BOOLEAN", "1"),

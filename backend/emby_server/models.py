@@ -59,6 +59,12 @@ class Library(Base):
     # cover_template / 标题重拼一次封面。默认关闭——它会在扫描线程里多花一次渲染时间，
     # 而且多数库的封面本来就不用天天变。
     cover_auto_regen = Column(Boolean, default=False)
+    # 封面来源标记（Nova 借鉴·封面保护）：generated = 自动生成 / upload = 管理员直传。
+    # 写路径落标记；NULL = 历史行未标记，读时按现状现推（见 library_covers.cover_source_of）。
+    cover_source = Column(String(20))
+    # 封面刷新档位（Nova 借鉴·每日换组）：off / on_new / daily。
+    # NULL = 历史行未标记，按 cover_auto_regen 现推（开 = on_new、关 = off）。
+    cover_refresh_mode = Column(String(20))
     # 增量扫描（v2.44.0，默认开）：走已有的目录/文件指纹秒跳（scanner.SCAN_INCREMENTAL
     # 只能全局关，这个是每库粒度）。关掉 = 每轮都把目录当没变过，完整处理一遍。
     incremental_scan = Column(Boolean, default=True)

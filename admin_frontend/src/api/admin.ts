@@ -1273,6 +1273,8 @@ export const createLibrary = (data: {
   cover_subtitle?: string | null
   /** 新片入库后自动重生成封面；不传 = 关 */
   cover_auto_regen?: boolean
+  /** 封面刷新档位：off / on_new / daily；传了优先于 cover_auto_regen */
+  cover_refresh_mode?: 'off' | 'on_new' | 'daily'
   /** 扫描策略开关；不传 = 默认开 */
   incremental_scan?: boolean
   fs_watch?: boolean
@@ -1307,6 +1309,8 @@ export const updateLibrary = (
     cover_subtitle?: string | null
     /** 新片入库后自动重生成封面；传 false = 关，省略则不修改 */
     cover_auto_regen?: boolean
+    /** 封面刷新档位：off / on_new / daily，省略则不修改；传了优先于 cover_auto_regen */
+    cover_refresh_mode?: 'off' | 'on_new' | 'daily'
     /** 扫描策略开关；传 false = 关，省略则不修改 */
     incremental_scan?: boolean
     fs_watch?: boolean

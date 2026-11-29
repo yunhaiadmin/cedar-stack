@@ -202,6 +202,11 @@ def _start_episode_still():
     return episode_still_worker.start()
 
 
+def _start_cover_rotation():
+    from backend.emby_server import cover_rotation
+    return cover_rotation.start_cover_rotation_scheduler()
+
+
 def _start_plugins():
     from backend.plugins.host import host as plugin_host
     plugin_host.bootstrap(start_tasks=True)
@@ -306,6 +311,9 @@ TASK_SPECS = [
              started_log="✅ 截图补剧照 worker 已启动",
              failed_log="启动截图补剧照 worker 失败（可忽略）: %s"),
     TaskSpec("plugins_host", (_W,), _start_plugins),
+    TaskSpec("cover_daily_rotation", (_W, _M), _start_cover_rotation,
+             started_log="✅ 封面每日换组调度已启动",
+             failed_log="启动封面每日换组调度失败（可忽略）: %s"),
 ]
 
 #: monolith（main.py lifespan）与 worker 文案不同处：
@@ -322,6 +330,7 @@ _CONTEXT_LOG_OVERRIDES = {
     "system_alerts": {_M: ("", "启动系统告警检查失败（可忽略）: %s", None)},
     "auto_scan": {_M: ("", "启动定时扫描调度失败（可忽略）: %s", None)},
     "dynamic_library": {_M: ("", None, None)},
+    "cover_daily_rotation": {_M: ("", None, None)},
     "change_watcher": {_M: ("", "启动追新线程失败（可忽略）: %s", None)},
     "fs_watcher": {_M: ("本机目录实时监听已启动（新片入库会自动触发增量扫描）",
                         None, None)},
