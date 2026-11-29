@@ -274,7 +274,7 @@ check("给 B 服加一台 EA（同一个后端服部署到多台机器）",
 
 r = client.post("/api/admin/servers", headers=H, json={
     "name": f"共用 MoviePilot{suf}", "kind": "moviepilot", "url": "http://127.0.0.1:9/",
-    "config": {"api_key": "x", "username": "u", "password": "p"}, "shared": True,
+    "config": {"api_token": "x"}, "shared": True,
 })
 mp = r.json().get("server", {}) if r.status_code == 200 else {}
 check("内容自动化可以声明「全服共用」（归属留空）",

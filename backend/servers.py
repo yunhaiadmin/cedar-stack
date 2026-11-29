@@ -69,11 +69,8 @@ SERVER_KINDS: list[dict] = [
         "group": "内容自动化",
         "activatable": False,
         "fields": [
-            {"key": "api_key", "label": "API 密钥（API_TOKEN）", "type": "password", "secret": True,
-             "placeholder": "MoviePilot「设定 → 系统」里的 API_TOKEN，用来查订阅"},
-            {"key": "username", "label": "用户名", "type": "text", "placeholder": "MoviePilot 登录用户名（提交订阅必需）"},
-            {"key": "password", "label": "密码", "type": "password", "secret": True,
-             "placeholder": "MoviePilot 登录密码（提交订阅必需）"},
+            {"key": "api_token", "label": "API 密钥（API_TOKEN）", "type": "password", "secret": True,
+             "placeholder": "MoviePilot「设定 → 系统」里的 API_TOKEN，查订阅与提交订阅都用它"},
             {"key": "save_path", "label": "订阅保存路径", "type": "text",
              "placeholder": "可选，如 /media/movies"},
         ],
@@ -249,6 +246,15 @@ async def probe_emby(url: str, api_key: str = "") -> dict:
     }
 
 
+def _mp_api_token(config: dict) -> str:
+    """MoviePilot 的 API 密钥：现行字段 ``api_token``。
+
+    老配置里以 ``api_key`` 存过同一把钥匙，这里只读兼容一并认，
+    免得改名前保存过的行突然读不到密钥；新保存一律写 ``api_token``。
+    """
+    return str(config.get("api_token") or config.get("api_key") or "").strip()
+
+
 async def probe_server(kind: str, url: str, config: Optional[dict] = None) -> dict:
     """按类型体检（统一返回 {ok, message, ...}）"""
     kind = (kind or "").strip().lower()
@@ -261,12 +267,7 @@ async def probe_server(kind: str, url: str, config: Optional[dict] = None) -> di
         if kind == "emby":
             return await probe_emby(url, str(config.get("api_key") or ""))
         if kind == "moviepilot":
-            return await moviepilot.probe(
-                url,
-                api_key=str(config.get("api_key") or ""),
-                username=str(config.get("username") or ""),
-                password=str(config.get("password") or ""),
-            )
+            return await moviepilot.probe(url, api_token=_mp_api_token(config))
         if kind == "qbittorrent":
             return await qbittorrent.probe(
                 url,
@@ -705,7 +706,7 @@ async def push_media_seek(db: Session, request, target: str, link: str = "",
                           realm_id: Optional[int] = None) -> dict:
     """把一条求片转交给外部服务
 
-    - ``moviepilot``：用它的订阅接口（需要用户名 / 密码换 JWT）；
+    - ``moviepilot``：用它的订阅接口（只用 API 密钥鉴权）；
     - ``qbittorrent``：加种（需要磁力 / 种子链接，因为 qB 自己不会去找片子）。
 
     MoviePilot / qB 这类「内容自动化」服务是全局共享的（多服共用一套下载与整理即可），
@@ -730,8 +731,7 @@ async def push_media_seek(db: Session, request, target: str, link: str = "",
     config = server["config"]
     if target == "moviepilot":
         subscribe_kwargs = dict(
-            username=str(config.get("username") or ""),
-            password=str(config.get("password") or ""),
+            api_token=_mp_api_token(config),
             name=request.movie_name,
             year=request.year,
             mtype=moviepilot.media_type(request.type),
