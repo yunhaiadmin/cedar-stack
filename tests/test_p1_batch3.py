@@ -76,12 +76,16 @@ def test_no_n1_in_list_endpoints():
     """F-P1-1：用户/工单/求片列表循环内不再逐条查库。"""
     from backend.api import admin as admin_api
     for fn_name, loop_var in [("list_users", "\n    for u in users:"),
-                              ("get_tickets", "\n    for ticket in tickets:"),
                               ("get_media_seeks", "\n    for req in requests:")]:
         src = inspect.getsource(getattr(admin_api, fn_name))
         # 循环体内不应再出现 db.query
         loop_body = src.split(loop_var, 1)[1]
         assert "db.query" not in loop_body, f"{fn_name} 循环内仍有 db.query"
+    # 工单已插件化（批 1）：列表实现在插件 svc_admin_list，同一口径续守
+    from backend.plugins.builtin import tickets as tickets_plugin
+    src = inspect.getsource(tickets_plugin.svc_admin_list)
+    loop_body = src.split("\n    for ticket in tickets:", 1)[1]
+    assert "db.query" not in loop_body, "svc_admin_list 循环内仍有 db.query"
 
 
 # ---------- F-P1-7：卡码/邀请码 SQL 下推 ----------

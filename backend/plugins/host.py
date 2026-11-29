@@ -88,6 +88,9 @@ class PluginHost:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._routes: dict[tuple, Callable] = {}
+        # 带 {param} 段的模式路由（批 1 工单 tickets/{id} 类端点需要）：
+        # (plugin_id, scope, method, 分段元组) -> handler；精确匹配优先。
+        self._pattern_routes: dict[tuple, Callable] = {}
         self._metadata: dict[str, tuple[str, Any]] = {}
         self._meta_state: dict[str, _MetaState] = {}
         self._registered: set[str] = set()
@@ -106,9 +109,43 @@ class PluginHost:
 
     # ---------------- 注册收集（register(ctx) 期间调用） ----------------
     def _add_route(self, plugin_id, scope, method, path, handler) -> None:
-        key = (plugin_id, scope, method.upper(), path.strip("/"))
+        cleaned = path.strip("/")
+        segments = tuple(cleaned.split("/")) if cleaned else ()
+        if any(s.startswith("{") and s.endswith("}") for s in segments):
+            key = (plugin_id, scope, method.upper(), segments)
+            with self._lock:
+                self._pattern_routes[key] = handler
+            return
+        key = (plugin_id, scope, method.upper(), cleaned)
         with self._lock:
             self._routes[key] = handler
+
+    def _find_route(self, plugin_id, scope, method, subpath):
+        """先精确匹配，再 {param} 模式匹配；返回 (handler, params)。"""
+        cleaned = (subpath or "").strip("/")
+        key = (plugin_id, scope, method.upper(), cleaned)
+        with self._lock:
+            handler = self._routes.get(key)
+            patterns = list(self._pattern_routes.items())
+        if handler is not None:
+            return handler, {}
+        segments = tuple(cleaned.split("/")) if cleaned else ()
+        for (pid, p_scope, p_method, p_segments), p_handler in patterns:
+            if (pid, p_scope, p_method) != (plugin_id, scope, method.upper()):
+                continue
+            if len(p_segments) != len(segments):
+                continue
+            params: dict = {}
+            matched = True
+            for want, got in zip(p_segments, segments):
+                if want.startswith("{") and want.endswith("}"):
+                    params[want[1:-1]] = got
+                elif want != got:
+                    matched = False
+                    break
+            if matched:
+                return p_handler, params
+        return None, {}
 
     def _add_event_handler(self, plugin_id, event_type, handler) -> None:
         event_bus.subscribe(plugin_id, event_type, handler)
@@ -127,6 +164,9 @@ class PluginHost:
         with self._lock:
             self._routes = {k: v for k, v in self._routes.items()
                             if k[0] != plugin_id}
+            self._pattern_routes = {k: v for k, v in
+                                    self._pattern_routes.items()
+                                    if k[0] != plugin_id}
             self._metadata = {k: v for k, v in self._metadata.items()
                               if v[0] != plugin_id}
             self._meta_state = {k: v for k, v in self._meta_state.items()
@@ -213,20 +253,19 @@ class PluginHost:
         """分发一条插件路由请求。未登记/未启用/无此路由一律 404。"""
         if not registry.is_enabled(db, plugin_id):
             return 404, {"detail": "插件未启用"}
-        key = (plugin_id, scope, method.upper(), (subpath or "").strip("/"))
-        with self._lock:
-            handler = self._routes.get(key)
+        handler, params = self._find_route(
+            plugin_id, scope, method.upper(), subpath)
         if handler is None and plugin_id not in self._registered_snapshot():
             # 已启用但本进程还没装载（如 api 进程未跑 bootstrap）：补装一次
             if self._load_one(plugin_id):
-                with self._lock:
-                    handler = self._routes.get(key)
+                handler, params = self._find_route(
+                    plugin_id, scope, method.upper(), subpath)
         if handler is None:
             return 404, {"detail": "插件路由不存在"}
         request = {
             "plugin_id": plugin_id, "scope": scope, "method": method.upper(),
             "path": (subpath or "").strip("/"), "query": query or {},
-            "body": body, "user": user_info or {},
+            "body": body, "user": user_info or {}, "params": params,
         }
         try:
             status, payload = handler(request)
@@ -314,6 +353,7 @@ class PluginHost:
     def reset_for_tests(self) -> None:
         with self._lock:
             self._routes.clear()
+            self._pattern_routes.clear()
             self._metadata.clear()
             self._meta_state.clear()
             self._registered.clear()

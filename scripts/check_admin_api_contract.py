@@ -112,6 +112,12 @@ def backend_routes() -> set[tuple[str, str]]:
     return out
 
 
+#: ``{name:path}`` 转换器（插件分发 / 网关透传）：吃掉后面全部段数，
+#: 归一时换成独立标记段，别和单段占位 ``{}`` 混为一谈
+PATH_PARAM_RE = re.compile(r"\{[^}/]*:path\}")
+PATH_WILDCARD = "__PATH_WILDCARD__"
+
+
 def _norm(path: str) -> str:
     """归一成可比形式：去查询串、解析 ``.`` / ``..``、去尾斜杠、占位符统一成 ``{}``
 
@@ -120,6 +126,7 @@ def _norm(path: str) -> str:
     """
     path = path.split("?", 1)[0]
     path = posixpath.normpath(path)
+    path = PATH_PARAM_RE.sub(PATH_WILDCARD, path)
     return PARAM_RE.sub("{}", path.rstrip("/") or "/")
 
 
@@ -196,8 +203,32 @@ def main() -> int:
     routes = backend_routes()
     calls, unresolved, misjoined = frontend_calls()
 
+    # 含 {name:path} 通配段的路由（如插件分发 /api/admin/plugins/{}/ext/{path}）
+    # 没法进精确集合比对：编译成模式做兜底判定——字面段必须全对、{} 吃一段、
+    # 通配段吃掉剩余全部段。插件子路径是否真实存在由插件专项测试守
+    # （tests/test_plugins_*.py 经真实分发验全流程），这里只管分发前缀别写错。
+    patterns = []
+    for method, route_path in routes:
+        if PATH_WILDCARD not in route_path:
+            continue
+        segs = []
+        for seg in route_path.split("/"):
+            if seg == PATH_WILDCARD:
+                segs.append(r".+")
+            elif seg == "{}":
+                segs.append(r"[^/]+")
+            else:
+                segs.append(re.escape(seg))
+        patterns.append((method, re.compile("^" + "/".join(segs) + "$")))
+
+    def _present(method: str, path: str) -> bool:
+        if (method, path) in routes:
+            return True
+        return any(m == method and rx.match(path) for m, rx in patterns)
+
     missing = sorted(
-        (m, raw, where) for (m, p), (raw, where) in calls.items() if (m, p) not in routes
+        (m, raw, where) for (m, p), (raw, where) in calls.items()
+        if not _present(m, p)
     )
     # 靠 URL 归一化才碰巧生效的写法：今天能用，换个 baseURL / 反代就断
     fragile = sorted(

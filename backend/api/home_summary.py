@@ -12,7 +12,7 @@
 - announcements   ← GET /api/user/announcements
 - stats           ← GET /api/user/emby/stats
 - media_seek      ← GET /api/user/media-seek
-- tickets         ← GET /api/user/tickets
+- tickets         ← 工单插件 aetrix.tickets（禁用时归零）
 - sessions        ← GET /api/user/emby/sessions（只列未结束的）
 
 容错：每个子查询独立 try/except，单项失败返回 None（前端各归各的降级），
@@ -229,7 +229,12 @@ def _media_seek(db: Session, user: models.WebUser) -> dict:
 
 
 def _tickets(db: Session, user: models.WebUser) -> list:
-    """≈ GET /user/tickets"""
+    """≈ GET /user/tickets（工单已插件化：插件禁用/卸载时该格归零，
+    与工单接口断流、前端入口隐藏同一口径；启用时行为不变）"""
+    from backend.plugins import registry
+
+    if not registry.is_enabled(db, "aetrix.tickets"):
+        return []
     rows = db.query(models.Ticket).filter(
         models.Ticket.user_id == user.id
     ).order_by(models.Ticket.updated_at.desc()).all()

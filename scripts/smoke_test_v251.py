@@ -102,7 +102,7 @@ check("生效订阅读作 active + 剩余天数", r.status_code == 200 and rows 
       and rows[0]["is_current"] is True and rows[0]["days_left"] > 0, str(rows[:1]))
 
 # ---------- 工单回复通知管理员 ----------
-r = client.post(f"/api/user/tickets/{ticket_id}/messages", json={"message": "我又补充了一些信息"}, headers=vip_h)
+r = client.post(f"/api/plugins/aetrix.tickets/tickets/{ticket_id}/messages", json={"message": "我又补充了一些信息"}, headers=vip_h)
 check("用户回复工单", r.status_code == 200, str(r.status_code))
 
 r = client.get("/api/user/messages", headers=staff_h)

@@ -5,7 +5,7 @@
 - GET /api/admin/stats/trend        趋势统计（按日补零）
 - GET /api/admin/economy/subscriptions  订阅总览（状态筛选 + 概览）
 - GET /api/admin/announcements      公告列表（补齐：此前前端无列表接口）
-- GET /api/admin/tickets/{id}/messages  工单会话（补齐：此前前端无会话接口）
+- GET /api/admin/plugins/aetrix.tickets/ext/tickets/{id}/messages  工单会话（插件化批 1 迁入工单插件）
 """
 import os
 import random
@@ -155,13 +155,14 @@ try:
     check("公告 active_only 过滤", f"冒烟公告{suf}" in active_titles and f"停用公告{suf}" not in active_titles)
 
     # ---------- 工单会话（补齐缺口） ----------
-    r = client.get(f"/api/admin/tickets/{ticket_id}/messages", headers=headers)
+    r = client.get(f"/api/admin/plugins/aetrix.tickets/ext/tickets/{ticket_id}/messages", headers=headers)
     check("工单会话 200", r.status_code == 200, str(r.status_code))
-    msgs = r.json() if r.status_code == 200 else []
+    _raw = r.json() if r.status_code == 200 else []
+    msgs = _raw.get("data", []) if isinstance(_raw, dict) else _raw
     check("工单会话顺序与内容", len(msgs) == 2 and msgs[0]["message"] == "用户提问", str(len(msgs)))
     check("工单会话标记管理员", msgs[1]["is_admin"] is True and msgs[1]["admin_name"] == admin_name,
           str(msgs[1].get("admin_name")))
-    check("不存在工单会话 404", client.get("/api/admin/tickets/99999999/messages", headers=headers).status_code == 404)
+    check("不存在工单会话 404", client.get("/api/admin/plugins/aetrix.tickets/ext/tickets/99999999/messages", headers=headers).status_code == 404)
 
     # ---------- 鉴权 ----------
     check("无 token 拒绝", client.get("/api/admin/stats/trend").status_code in (401, 403))

@@ -23,6 +23,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend import models
 from backend.api import admin as admin_api
+from backend.plugins.builtin import tickets as tickets_plugin
 from backend.api import admin_apikey as apikey_api
 from backend.api import admin_artwork as artwork_api
 from backend.api import admin_economy as economy_api
@@ -83,10 +84,10 @@ def test_tickets_pagination_envelope_and_latest_message(db):
     alice = _user(db, "alice")
     for i in range(5):
         _ticket(db, alice, f"问题{i}", msgs=[f"首条{i}", f"最新{i}"])
-    out = admin_api.get_tickets(current_admin=admin, db=db, limit=2, offset=0)
+    out = tickets_plugin.svc_admin_list(db, limit=2, offset=0)
     assert out["total"] == 5
     assert len(out["tickets"]) == 2
-    page2 = admin_api.get_tickets(current_admin=admin, db=db, limit=2, offset=4)
+    page2 = tickets_plugin.svc_admin_list(db, limit=2, offset=4)
     assert len(page2["tickets"]) == 1
     ids = {t["id"] for t in out["tickets"]} | {t["id"] for t in page2["tickets"]}
     assert len(ids) == 3  # 两页不重叠
@@ -101,10 +102,10 @@ def test_tickets_keyword_matches_title_and_username(db):
     bob = _user(db, "bob")
     _ticket(db, alice, "播放卡顿求助")
     _ticket(db, bob, "账号问题")
-    by_title = admin_api.get_tickets(keyword="卡顿", current_admin=admin, db=db)
+    by_title = tickets_plugin.svc_admin_list(db, keyword="卡顿")
     assert by_title["total"] == 1
     assert by_title["tickets"][0]["title"] == "播放卡顿求助"
-    by_user = admin_api.get_tickets(keyword="bob", current_admin=admin, db=db)
+    by_user = tickets_plugin.svc_admin_list(db, keyword="bob")
     assert by_user["total"] == 1
     assert by_user["tickets"][0]["user_name"] == "bob"
 
@@ -114,8 +115,7 @@ def test_tickets_status_filter_kept(db):
     alice = _user(db, "alice")
     _ticket(db, alice, "开着的", status="open")
     _ticket(db, alice, "关了的", status="closed")
-    out = admin_api.get_tickets(status_filter="closed",
-                                current_admin=admin, db=db)
+    out = tickets_plugin.svc_admin_list(db, status_filter="closed")
     assert out["total"] == 1
     assert out["tickets"][0]["title"] == "关了的"
 

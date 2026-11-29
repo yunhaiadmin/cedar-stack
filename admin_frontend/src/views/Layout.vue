@@ -43,6 +43,7 @@ import {
   changePassword,
   disableMagicLink,
   fetchMagicLinkStatus,
+  fetchPluginStates,
   generateMagicLink,
   type MagicLinkStatus,
 } from '@/api/admin'
@@ -353,13 +354,22 @@ function canCollapseGroup(group: NavGroup): boolean {
 
 /** 该组本该显示的项：常驻项 +（展开时）其余全部；折叠态（68px 图标条）不显示
  * 展开入口，当前页若在收起项里，把它那一项也露出来当图标。 */
+/** 插件入口显隐（G4）：工单插件禁用/卸载时菜单里不留入口；
+ * 状态未回前按启用处理（与后端 /api/site/plugins 回落口径一致） */
+const ticketsPluginEnabled = ref(true)
+
+function navItems(group: NavGroup): NavItem[] {
+  if (ticketsPluginEnabled.value) return group.items
+  return group.items.filter((i) => i.path !== '/tickets')
+}
+
 function visibleItems(group: NavGroup): NavItem[] {
-  if (isGroupExpanded(group)) return group.items
-  const shown = group.items.filter(isResident)
+  if (isGroupExpanded(group)) return navItems(group)
+  const shown = navItems(group).filter(isResident)
   if (
     navCollapsed.value
     && activeItem.value
-    && group.items.includes(activeItem.value)
+    && navItems(group).includes(activeItem.value)
     && !isResident(activeItem.value)
   ) {
     return [...shown, activeItem.value]
@@ -369,7 +379,8 @@ function visibleItems(group: NavGroup): NavItem[] {
 
 /** 该组收进「展开全部」的项数（0 = 不显示入口） */
 function hiddenCount(group: NavGroup): number {
-  return group.items.length - group.items.filter(isResident).length
+  const items = navItems(group)
+  return items.length - items.filter(isResident).length
 }
 
 const pageTitle = computed(() => (route.meta.title as string) || '管理后台')
@@ -480,7 +491,9 @@ function actionRun(id: string): () => void {
 }
 
 const paletteItems = computed<PaletteItem[]>(() => [
-  ...QUICK_JUMPS,
+  ...(ticketsPluginEnabled.value
+    ? QUICK_JUMPS
+    : QUICK_JUMPS.filter((j) => j.id !== 'jump-tickets')),
   ...pageCommands.value,
   ...actionCommands.value,
 ])
@@ -695,6 +708,12 @@ function scrollActiveIntoView() {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  // 插件入口显隐（工单）：状态接口失败时 fetchPluginStates 回落空表、
+  // 缺失即按启用处理，不会误藏
+  void fetchPluginStates().then((states) => {
+    const s = states['aetrix.tickets']
+    if (s) ticketsPluginEnabled.value = s.enabled
+  })
   // 当前服（服务端 active_realm_id 是权威来源）；失败不阻断后台，只是顶栏不显示服名
   realm.load().catch(() => undefined)
   // 管理员身份已由路由守卫里的 auth.ensureSession() 向 /auth/me 核对过（一次页面加载一次），
