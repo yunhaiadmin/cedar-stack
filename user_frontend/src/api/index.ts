@@ -808,19 +808,56 @@ export interface TicketMessage {
   admin_name?: string | null
 }
 
+// ==================== 插件状态（G4 落点：GET /api/site/plugins） ====================
+
+export interface PluginStateEntry {
+  enabled: boolean
+  status: string
+}
+
+let pluginStatesCache: Promise<Record<string, PluginStateEntry>> | null = null
+
+/** 插件启停状态（全站只拉一次，入口显隐判定用）：形状
+ * {plugins: {id: {enabled, status}}}；读取失败回落空表——缺失的
+ * 插件按内置默认（启用）处理，绝不因状态接口故障误藏入口。 */
+export function fetchPluginStates(): Promise<Record<string, PluginStateEntry>> {
+  if (!pluginStatesCache) {
+    pluginStatesCache = api
+      .get<never, { plugins: Record<string, PluginStateEntry> }>('/api/site/plugins')
+      .then((r) => r?.plugins || {})
+      .catch(() => ({}))
+  }
+  return pluginStatesCache
+}
+
+export function pluginEnabled(
+  states: Record<string, PluginStateEntry>,
+  id: string,
+): boolean {
+  const s = states[id]
+  return s ? s.enabled : true
+}
+
+/** 工单（插件化批 1：内置插件 aetrix.tickets，接口经插件分发；
+ * 列表类载荷由分发层统一包 {"data": [...]} 信封，这里解包回数组） */
 export const ticketApi = {
   getMyTickets: (params?: { status_filter?: string }) =>
-    api.get<never, Ticket[]>('/api/user/tickets', { params }),
+    api
+      .get<never, { data: Ticket[] }>('/api/plugins/aetrix.tickets/tickets', { params })
+      .then((r) => (Array.isArray(r) ? r : r.data) as Ticket[]),
 
   create: (data: { title: string; category?: string; message: string }) =>
-    api.post<never, { success: boolean; ticket_id: number; message: string }>('/api/user/tickets', data),
+    api.post<never, { success: boolean; ticket_id: number; message: string }>('/api/plugins/aetrix.tickets/tickets', data),
 
-  getMessages: (ticketId: number) => api.get<never, TicketMessage[]>(`/api/user/tickets/${ticketId}/messages`),
+  getMessages: (ticketId: number) =>
+    api
+      .get<never, { data: TicketMessage[] }>(`/api/plugins/aetrix.tickets/tickets/${ticketId}/messages`)
+      .then((r) => (Array.isArray(r) ? r : r.data) as TicketMessage[]),
 
   reply: (ticketId: number, message: string) =>
-    api.post(`/api/user/tickets/${ticketId}/messages`, { message }),
+    api.post(`/api/plugins/aetrix.tickets/tickets/${ticketId}/messages`, { message }),
 
-  close: (ticketId: number) => api.post(`/api/user/tickets/${ticketId}/close`),
+  close: (ticketId: number) => api.post(`/api/plugins/aetrix.tickets/tickets/${ticketId}/close`),
 }
 
 // ==================== 求片 API ====================
