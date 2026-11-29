@@ -1229,7 +1229,7 @@ const enrichTuningSaving = ref(false)
 const enrichTuningError = ref(false)
 // 本地编辑态：整数项用字符串（原样展示库里存的值），开关项用布尔
 const tuningDraft = ref<Record<string, string>>({})
-/** env-only 键——面板只读，不参与保存。TMDB 批量开关仍走环境变量。 */
+/** env-only 键——只写环境变量，面板不展示、不参与保存。TMDB 批量开关仍走环境变量。 */
 const TUNING_ENV_ONLY_KEYS = ['enrich_workers', 'enrich_batch', 'enrich_tmdb_batch']
 // 单集认领：日配额制：开关 + 日配额（专用区块，不进上面的通用表）
 const quotaModeDraft = ref(false)
@@ -1247,7 +1247,7 @@ const TUNING_STEP4_KEYS = ['enrich_none_auto_reschedule', 'enrich_none_reschedul
 /** Step 5 的 key 在通用表里不重复展示（专用区块） */
 const TUNING_STEP5_KEYS = ['enrich_field_completeness']
 const tuningOrderShown = computed(() =>
-  (enrichTuning.value?.order || []).filter((k) => !TUNING_QUOTA_KEYS.includes(k) && !TUNING_STEP4_KEYS.includes(k) && !TUNING_STEP5_KEYS.includes(k)))
+  (enrichTuning.value?.order || []).filter((k) => !TUNING_ENV_ONLY_KEYS.includes(k) && !TUNING_QUOTA_KEYS.includes(k) && !TUNING_STEP4_KEYS.includes(k) && !TUNING_STEP5_KEYS.includes(k)))
 /** 配额状态一行提示 */
 const quotaHintText = computed(() => {
   const q = enrichTuning.value?.episode_quota
@@ -1322,7 +1322,7 @@ async function saveEnrichTuningAction() {
     noneRsDaysDraft.value = res.raw?.enrich_none_reschedule_days ?? res.defaults?.enrich_none_reschedule_days ?? '14'
     noneRsMaxRoundsDraft.value = res.raw?.enrich_none_max_reschedules ?? res.defaults?.enrich_none_max_reschedules ?? '6'
     fcEnabledDraft.value = res.values?.enrich_field_completeness === true
-    ElMessage.success('刮削性能参数已保存（60 秒内热生效；线程数/批次/DB 池改环境变量后重启对应进程）')
+    ElMessage.success('刮削性能参数已保存（60 秒内热生效）')
     // 参数变了，存量计数里的周期/可捞回数可能跟着变，刷新一次只读展示
     loadEnrichNoneStats().catch(() => undefined)
     loadEnrichFieldStats().catch(() => undefined)
@@ -2364,27 +2364,16 @@ function typeLabel(t: string): string {
             <div class="scrape-block">
               <h3>刮削性能参数</h3>
               <p class="drawer-hint">
-                原来只能改环境变量的旋钮，现在后台可配；线程数 / 每批认领条数 / DB 连接池大小为环境变量专供（面板只读，改完需重启对应进程）。其余保存后 60 秒内热生效。被环境变量接管的项会标出（改这里不生效）。
+                原来只能改环境变量的旋钮，现在后台可配，保存后 60 秒内热生效。被环境变量接管的项会标出（改这里不生效）。
               </p>
               <div v-if="enrichTuning" class="tuning-list">
                 <div v-for="k in tuningOrderShown" :key="k" class="tuning-row">
                   <span class="tuning-label">{{ TUNING_LABELS[k] || k }}</span>
                   <el-input
-                    v-if="!TUNING_ENV_ONLY_KEYS.includes(k)"
                     v-model="tuningDraft[k]"
                     style="width: 130px"
                     :aria-label="TUNING_LABELS[k]"
                   />
-                  <span
-                    v-else
-                    class="tuning-readonly"
-                    :aria-label="TUNING_LABELS[k]"
-                  >
-                    {{ enrichTuning.values?.[k] }}
-                    <el-tag type="warning" size="small">
-                      环境变量 {{ enrichTuning.env_names?.[k] }} 专供，面板不可改
-                    </el-tag>
-                  </span>
                   <span class="drawer-hint tuning-desc">
                     {{ enrichTuning.descriptions?.[k] }}（默认 {{ enrichTuning.defaults?.[k] }}）
                   </span>
@@ -2394,19 +2383,6 @@ function typeLabel(t: string): string {
                   <el-tag v-if="(enrichTuning.restart_required || []).includes(k)" type="info" size="small">
                     重启 worker 生效
                   </el-tag>
-                </div>
-                <div class="tuning-row">
-                  <span class="tuning-label">DB 连接池大小</span>
-                  <span class="tuning-readonly" aria-label="DB 连接池大小">
-                    {{ enrichTuning.db_pool?.pool_size }}（默认 {{ enrichTuning.db_pool?.default }}）
-                    <el-tag type="warning" size="small">
-                      环境变量 {{ enrichTuning.db_pool?.env_name }} 专供，面板不可改
-                    </el-tag>
-                  </span>
-                  <span class="drawer-hint tuning-desc">
-                    红线：线程数 × 单线程 DB 连接 ≤ 池子 80%，改完需重启进程。
-                  </span>
-                  <el-tag type="info" size="small">重启生效</el-tag>
                 </div>
                 <div class="scrape-actions">
                   <el-button type="primary" size="small" :loading="enrichTuningSaving" @click="saveEnrichTuningAction">
@@ -3204,7 +3180,6 @@ html[data-theme='light'] .scrape-block {
 .tuning-list { display: flex; flex-direction: column; gap: 10px; }
 .tuning-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tuning-label { min-width: 118px; font-size: var(--ax-fs-aux); font-weight: 600; color: var(--au-text); }
-.tuning-readonly { display: inline-flex; align-items: center; gap: 8px; font-size: var(--ax-fs-aux); font-weight: 600; color: var(--au-text); }
 .tuning-row .tuning-desc { margin-bottom: 0; flex: 1 1 220px; }
 
 /* ==================== 扫描状态（卡片 + 记录抽屉） ==================== */
