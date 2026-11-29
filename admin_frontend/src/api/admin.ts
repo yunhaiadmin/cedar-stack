@@ -2752,7 +2752,7 @@ export interface PluginSummary {
   id: string
   name: string
   version: string
-  status: 'enabled' | 'disabled' | 'error'
+  status: 'enabled' | 'disabled' | 'error' | 'uninstalled'
   runtime: string
   signature_status: 'builtin' | 'official' | 'unsigned'
   source: 'builtin' | 'upload' | 'store'
@@ -2764,12 +2764,23 @@ export interface PluginSummary {
   last_error: string | null
   installed_at: string | null
   updated_at: string | null
+  /** 业务数据表归属（卸载可选清理的白名单，批 0 起） */
+  data_scope: string[]
 }
 
 export interface PluginDetail extends PluginSummary {
   config_spec: PluginConfigField[]
   config: Record<string, unknown>
   install_path: string | null
+  /** 待办计数（禁用确认框展示，如未结工单数；无则空对象） */
+  pending_counts: Record<string, number>
+}
+
+export interface PluginPurgePreview {
+  plugin_id: string
+  data_scope: string[]
+  tables: Record<string, number>
+  total: number
 }
 
 export const fetchPlugins = () => get<{ plugins: PluginSummary[] }>('/plugins')
@@ -2789,4 +2800,16 @@ export const installPlugin = (file: File) => {
   return upload<PluginDetail>('/plugins/install', fd)
 }
 
-export const uninstallPlugin = (id: string) => del<{ ok: boolean; id: string }>(`/plugins/${id}`)
+export const uninstallPlugin = (id: string) =>
+  del<{ ok: boolean; id: string; status: string }>(`/plugins/${id}`)
+
+export const reinstallPlugin = (id: string) => post<PluginDetail>(`/plugins/${id}/reinstall`, {})
+
+export const fetchPluginPurgePreview = (id: string) =>
+  get<PluginPurgePreview>(`/plugins/${id}/purge-preview`)
+
+export const purgePluginData = (id: string, confirmId: string) =>
+  post<{ ok: boolean; plugin_id: string; tables: Record<string, number> }>(
+    `/plugins/${id}/purge-data`,
+    { confirm_id: confirmId },
+  )
