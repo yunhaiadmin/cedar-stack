@@ -313,11 +313,15 @@ def test_exchange_package_idempotent_replay_never_double_deducts(db):
 def test_exchange_package_rejects_insufficient_days(db):
     u = _user(db)
     p = _plan(db, {"monthly_traffic_bytes": 500 * GB})
-    _sub(db, u, p, datetime(2026, 11, 15, 10, 0),
-         datetime(2026, 11, 30, 10, 0))  # 只剩 10 天 < 半月包 15 天
+    # 日期必须相对墙钟：额度/订阅解析走 datetime.now()（active_subscription
+    # 按 end_date > now 过滤），钉死绝对日期会随真实时间过期——2026-11-30
+    # 10:00 UTC 后夹具订阅不再「生效中」，额度解析先返回 None 撞
+    # quota_not_enabled，根本走不到剩余天数校验（时间炸弹实证）。
+    now = datetime.now()
+    _sub(db, u, p, now - timedelta(days=5),
+         now + timedelta(days=10))  # 只剩 10 天 < 半月包 15 天
     with pytest.raises(tq.TrafficError) as ei:
-        tq.exchange_time_for_traffic(
-            db, u.id, "half", "k-ins", datetime(2026, 11, 20, 12, 0))
+        tq.exchange_time_for_traffic(db, u.id, "half", "k-ins", now)
     assert ei.value.code == "insufficient_days"
     assert db.query(em.TrafficExchangeLog).count() == 0
 
