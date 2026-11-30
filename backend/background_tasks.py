@@ -125,6 +125,16 @@ def refresh_person_worker_in_scheduler_enabled() -> bool:
     return _env_flag("REFRESH_PERSON_WORKER_IN_SCHEDULER")
 
 
+def cover_rotation_worker_in_scheduler_enabled() -> bool:
+    """调度器是否拉起封面每日换组 worker（COVER_ROTATION_WORKER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 3 步切换闸：关＝本进程不再拉起 Python 封面每日换组调度
+    线程（到点重拼封面改由 Go 工人按同一口径执行）；封面每日换组调度
+    本体没有 env 总开关，本闸是它在调度层的唯一停法。
+    """
+    return _env_flag("COVER_ROTATION_WORKER_IN_SCHEDULER")
+
+
 def _start_probe():
     if not probe_worker_in_scheduler_enabled():
         logger.info("媒体信息探测 worker 已被调度闸关闭"
@@ -265,6 +275,10 @@ def _start_episode_still():
 
 
 def _start_cover_rotation():
+    if not cover_rotation_worker_in_scheduler_enabled():
+        logger.info("封面每日换组 worker 已被调度闸关闭"
+                    "（COVER_ROTATION_WORKER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import cover_rotation
     return cover_rotation.start_cover_rotation_scheduler()
 
