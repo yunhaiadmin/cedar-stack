@@ -45,7 +45,11 @@ class TaskSpec:
 
 def _start_janitor():
     from backend.emby_server import maintenance
-    maintenance.run_startup_maintenance()
+    scan_owner = startup_scan_takeover_in_scheduler_enabled()
+    if not scan_owner:
+        logger.info("启动扫描收尾三件套已被调度闸关闭"
+                    "（STARTUP_SCAN_TAKEOVER_IN_SCHEDULER=0），本进程不接管")
+    maintenance.run_startup_maintenance(scan_owner=scan_owner)
     if not janitor_worker_in_scheduler_enabled():
         logger.info("janitor worker 已被调度闸关闭"
                     "（JANITOR_WORKER_IN_SCHEDULER=0），本进程不拉起")
@@ -150,6 +154,65 @@ def janitor_worker_in_scheduler_enabled() -> bool:
     return _env_flag("JANITOR_WORKER_IN_SCHEDULER")
 
 
+def scan_queue_consumer_in_scheduler_enabled() -> bool:
+    """调度器是否拉起 Redis 扫描队列消费（SCAN_QUEUE_CONSUMER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝worker 进程不再消费 Redis 扫描队列
+    （扫描请求改由 Go 工人消费执行）；API 侧入队桥不在本闸范围，
+    关闸时照常入队、由 Go 侧接走。
+    """
+    return _env_flag("SCAN_QUEUE_CONSUMER_IN_SCHEDULER")
+
+
+def startup_scan_takeover_in_scheduler_enabled() -> bool:
+    """启动维护是否接管扫描收尾三件套（STARTUP_SCAN_TAKEOVER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝run_startup_maintenance 以
+    scan_owner=False 跑——复位残留标志 / 收尾中断流水 / 自动续扫
+    三件套不做（改由 Go 工人按同一口径接管），其余启动维护
+    （会话回收、分面回填、缓存巡检等）不在本闸范围、照常跑。
+    EA 侧 scan_owner=False 的现状不经本闸、保持不变。
+    """
+    return _env_flag("STARTUP_SCAN_TAKEOVER_IN_SCHEDULER")
+
+
+def auto_scan_in_scheduler_enabled() -> bool:
+    """调度器是否拉起定时扫描（AUTO_SCAN_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝本进程不再拉起 Python 定时扫描调度
+    （到点整库扫描改由 Go 工人按同一口径触发）。
+    """
+    return _env_flag("AUTO_SCAN_IN_SCHEDULER")
+
+
+def chase_new_in_scheduler_enabled() -> bool:
+    """调度器是否拉起追新 watcher（CHASE_NEW_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝本进程不再拉起 Python 追新 watcher
+    （追新枚举与入队改由 Go 工人按同一口径执行）。
+    """
+    return _env_flag("CHASE_NEW_IN_SCHEDULER")
+
+
+def fs_watcher_in_scheduler_enabled() -> bool:
+    """调度器是否拉起本机目录实时监听（FS_WATCHER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝本进程不再拉起 Python fs_watcher
+    （目录变更监听改由 Go 工人按同一口径执行）；监听本体自带的
+    启用判定不动，关闸时连判定都不再走。
+    """
+    return _env_flag("FS_WATCHER_IN_SCHEDULER")
+
+
+def dynamic_library_in_scheduler_enabled() -> bool:
+    """调度器是否拉起动态媒体库刷新调度（DYNAMIC_LIBRARY_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝本进程不再拉起 Python 动态库刷新
+    调度（榜单刷新与成员重算改由 Go 工人按同一口径执行）。
+    """
+    return _env_flag("DYNAMIC_LIBRARY_IN_SCHEDULER")
+
+
 def _start_probe():
     if not probe_worker_in_scheduler_enabled():
         logger.info("媒体信息探测 worker 已被调度闸关闭"
@@ -209,11 +272,19 @@ def _start_system_alerts():
 
 
 def _start_auto_scan():
+    if not auto_scan_in_scheduler_enabled():
+        logger.info("定时扫描调度已被调度闸关闭"
+                    "（AUTO_SCAN_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import auto_scan
     return auto_scan.start_auto_scan_scheduler()
 
 
 def _start_dynamic_library():
+    if not dynamic_library_in_scheduler_enabled():
+        logger.info("动态媒体库刷新调度已被调度闸关闭"
+                    "（DYNAMIC_LIBRARY_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import dynamic_library
     return dynamic_library.start_dynamic_library_scheduler()
 
@@ -224,6 +295,10 @@ def _start_tg_poller():
 
 
 def _start_change_watcher():
+    if not chase_new_in_scheduler_enabled():
+        logger.info("追新 watcher 已被调度闸关闭"
+                    "（CHASE_NEW_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import change_watcher
     change_watcher.start_chase_new_watcher()
     return True  # 旧两处均无条件记 started
@@ -240,6 +315,10 @@ def _start_pan115_mirror():
 
 
 def _start_fs_watcher():
+    if not fs_watcher_in_scheduler_enabled():
+        logger.info("本机目录实时监听已被调度闸关闭"
+                    "（FS_WATCHER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import fs_watcher
     return fs_watcher.start_fs_watcher()
 
