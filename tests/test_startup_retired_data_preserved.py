@@ -252,7 +252,7 @@ def test_startup_sources_have_no_retired_drop_path():
         "run_config_self_heal") < worker_src.index("start_background_tasks")
     from backend import background_tasks as _background_tasks
 
-    assert "run_startup_maintenance()" in inspect.getsource(_background_tasks)
+    assert "run_startup_maintenance(scan_owner=" in inspect.getsource(_background_tasks)
     assert "run_config_self_heal" in ea_src
     assert "run_startup_maintenance" in ea_src
 

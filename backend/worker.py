@@ -244,6 +244,25 @@ def _start_heartbeat_thread(redis_client) -> threading.Thread:
     return t
 
 
+def _start_scan_queue_consumer() -> bool:
+    """启动 Redis 扫描队列消费（调度闸 SCAN_QUEUE_CONSUMER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 4 步切换闸：关＝本进程不再消费 Redis 扫描队列
+    （扫描请求改由 Go 工人消费执行），关闸时打明确日志行并返回
+    False；停机侧 stop_redis_consumer 未启动时是 no-op，照常调用。
+    """
+    from backend.background_tasks import scan_queue_consumer_in_scheduler_enabled
+
+    if not scan_queue_consumer_in_scheduler_enabled():
+        logger.info("Redis 扫描队列消费已被调度闸关闭"
+                    "（SCAN_QUEUE_CONSUMER_IN_SCHEDULER=0），本进程不拉起")
+        return False
+    from backend.emby_server import scan_queue
+
+    scan_queue.start_redis_consumer()
+    return True
+
+
 def main() -> int:
     """Worker 主入口"""
     logger.info("🚀 Aetrix Worker 正在启动...")
@@ -329,10 +348,9 @@ def main() -> int:
 
         # 8. 启动 Redis 扫描队列消费（API 进程入队，worker 消费执行）
         try:
-            from backend.emby_server import scan_queue
-            scan_queue.start_redis_consumer()
-            started.append("scan_queue_consumer")
-            logger.info("✅ Redis 扫描队列消费已启动")
+            if _start_scan_queue_consumer():
+                started.append("scan_queue_consumer")
+                logger.info("✅ Redis 扫描队列消费已启动")
         except Exception as e:
             logger.warning(f"启动扫描队列消费失败（可忽略）: {e}")
 
