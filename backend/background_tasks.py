@@ -46,6 +46,10 @@ class TaskSpec:
 def _start_janitor():
     from backend.emby_server import maintenance
     maintenance.run_startup_maintenance()
+    if not janitor_worker_in_scheduler_enabled():
+        logger.info("janitor worker 已被调度闸关闭"
+                    "（JANITOR_WORKER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     return maintenance.start_janitor()
 
 
@@ -133,6 +137,17 @@ def cover_rotation_worker_in_scheduler_enabled() -> bool:
     本体没有 env 总开关，本闸是它在调度层的唯一停法。
     """
     return _env_flag("COVER_ROTATION_WORKER_IN_SCHEDULER")
+
+
+def janitor_worker_in_scheduler_enabled() -> bool:
+    """调度器是否拉起 janitor 周期维护线程（JANITOR_WORKER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 3 步切换闸：关＝本进程不再拉起 Python janitor 周期线程
+    （周期清理改由 Go 工人按同一口径执行）；启动维护
+    （run_startup_maintenance，含扫描收尾三件套）不在本闸范围，
+    关闸时仍照常跑——本闸只停周期线程。
+    """
+    return _env_flag("JANITOR_WORKER_IN_SCHEDULER")
 
 
 def _start_probe():
