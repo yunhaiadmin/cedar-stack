@@ -31,10 +31,21 @@ import os
 from backend.emby_server.env_util import env_float, env_int
 
 # 后端拆分（v2.41.0）：AETRIX_ROLE 环境变量
-# - "api"：API 进程，enqueue() 走 Redis 桥接推给 worker
-# - "worker"：Worker 进程，走原有进程内队列
+# - 桥接角色（已声明且非 "worker"，如 "api"，以及 EA 进程实际的 "all" / "stream"）：
+#   enqueue() 走 Redis 桥接推给 worker，只入队、永不在本进程执行扫描
+# - "worker"：Worker 进程，走原有进程内队列（扫描的执行者）
 # - 未设置：单体模式，走原有进程内队列（向后兼容）
 AETRIX_ROLE = os.getenv("AETRIX_ROLE", "").strip().lower()
+
+
+def _is_bridge_role() -> bool:
+    """本进程是否为桥接角色（判定口径见 scan_queue_redis.is_bridge_role）。
+
+    EA 挂着与 API 相同的扫描触发路由，此前分流只认 "api"，EA（实际
+    角色 all / stream）全部落进程内就地起扫描线程；Go 接管队列消费
+    后 EA 会成为第二个扫描执行体（D-S4-1），故与 api 同路只入队。
+    """
+    return bool(AETRIX_ROLE) and AETRIX_ROLE != "worker"
 
 import json
 import logging
@@ -167,10 +178,10 @@ _RESCAN_FAIL_DEAD_LETTER_AFTER = 5
 def enqueue(library, *, trigger: str = "manual", force_full: bool = False) -> dict:
     """把一个媒体库的扫描放进队列（角色分发版）
 
-    - API 进程（AETRIX_ROLE=api 且 Redis 可用）：推入 Redis 队列，由 worker 消费执行
-    - 其他：走进程内队列（enqueue_local，原有逻辑）
+    - 桥接角色（_is_bridge_role() 且 Redis 可用）：推入 Redis 队列，由 worker 消费执行
+    - 执行者（worker / 单体模式）：走进程内队列（enqueue_local，原有逻辑）
     """
-    if AETRIX_ROLE == "api":
+    if _is_bridge_role():
         try:
             from backend.emby_server import scan_queue_redis as _rq
             if _rq.is_redis_mode():
@@ -422,7 +433,7 @@ def cancel(library_id: int) -> str:
     「扫了一半的库」（条目已入库、清理没做），比让它跑完更糟；要停就等它跑完或重启进程。
     """
     # 后端拆分：API 进程走 Redis 取消
-    if AETRIX_ROLE == "api":
+    if _is_bridge_role():
         try:
             from backend.emby_server import scan_queue_redis as _rq
             if _rq.is_redis_mode():
@@ -455,7 +466,7 @@ def cancel(library_id: int) -> str:
 
 def is_busy(library_id: int) -> bool:
     # 后端拆分：API 进程查 Redis 去重集合
-    if AETRIX_ROLE == "api":
+    if _is_bridge_role():
         try:
             from backend.emby_server import scan_queue_redis as _rq
             r = _rq._redis()
@@ -603,7 +614,7 @@ def snapshot() -> dict:
     """
     # 后端拆分：API 进程的排队列表从 Redis 读（进程内队列是空的）
     redis_waiting = None
-    if AETRIX_ROLE == "api":
+    if _is_bridge_role():
         try:
             from backend.emby_server import scan_queue_redis as _rq
             import json as _json

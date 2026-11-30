@@ -2,7 +2,8 @@
 扫描队列 Redis 桥接（后端拆分 v2.41.0）
 
 API 进程与 Worker 进程分离后，扫描触发必须跨进程：
-- API 进程（AETRIX_ROLE=api）：enqueue() 把 {library_id, trigger} 推入 Redis list
+- 桥接角色（已声明且非 worker 的 AETRIX_ROLE：api，以及 EA 进程实际的
+  all / stream）：enqueue() 把 {library_id, trigger} 推入 Redis list，只入队不本地执行
 - Worker 进程（AETRIX_ROLE=worker）：start_redis_consumer() 用 BLPOP 消费，
   拿到 library_id 后查 DB 取 library 对象，再走 scan_queue 原有的进程内入队逻辑
 
@@ -43,10 +44,26 @@ def _redis():
     return redis_client
 
 
+def is_bridge_role(role: str | None = None) -> bool:
+    """当前进程是否为「只入队、不本地执行扫描」的桥接角色。
+
+    扫描的执行者只有两种：worker（消费 Redis 桥 + 进程内队列执行）与
+    未设 AETRIX_ROLE 的单体模式。其余一切已声明的角色都只许把请求
+    推入 Redis、永不在本进程起扫描线程：api 是第一个桥接角色；EA
+    进程挂着与 API 相同的触发路由（compat /Library/Refresh、
+    nodes 节点 scan 等），它在主容器里的实际角色是 all、流节点里是
+    stream——此前分流只认 api，EA 全部落进程内就地执行，Go 接管
+    队列消费后会成为第二个扫描执行体（D-S4-1）。
+    """
+    if role is None:
+        role = os.getenv("AETRIX_ROLE", "")
+    role = str(role).strip().lower()
+    return bool(role) and role != "worker"
+
+
 def is_redis_mode() -> bool:
-    """当前进程是否应该用 Redis 桥接（API 角色且 Redis 可用）"""
-    role = os.getenv("AETRIX_ROLE", "").strip().lower()
-    if role != "api":
+    """当前进程是否应该用 Redis 桥接（桥接角色且 Redis 可用）"""
+    if not is_bridge_role():
         return False
     return _redis() is not None
 
