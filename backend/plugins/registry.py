@@ -423,6 +423,38 @@ def purge_preview(db: Session, plugin_id: str) -> dict:
     return out
 
 
+def _purge_delete_order(tables: list) -> list:
+    """按 FK 依赖推导 purge 的删除序（DV-45）。
+
+    data_scope 声明序与表间 FK 依赖无关：父表排在子表前面时按声明
+    序删会撞外键（如 ticket_messages.ticket_id → tickets.id，工单
+    插件声明的正是父表在前）。规则：持有外键的子表先于其引用的
+    父表删除；无依赖关系的表保持声明序；FK 成环时环内不存在安全
+    序，退回声明序。Go 侧 internal/plugins 同规则同步实现。
+    """
+    names = [t.name for t in tables]
+    in_scope = set(names)
+    children: dict[str, set] = {name: set() for name in names}
+    for table in tables:
+        for fk in table.foreign_keys:
+            parent = fk.column.table.name
+            if parent in in_scope and parent != table.name:
+                children[parent].add(table.name)
+    order: list[str] = []
+    pending = list(names)
+    while pending:
+        pending_set = set(pending)
+        for name in pending:
+            if not children[name] & pending_set:
+                order.append(name)
+                pending.remove(name)
+                break
+        else:
+            order.extend(pending)
+            break
+    return order
+
+
 def purge_data(db: Session, plugin_id: str, *,
                confirm_id: str) -> dict:
     """受控清理业务数据：只删 data_scope 声明内的表，须管理员输入
@@ -437,12 +469,15 @@ def purge_data(db: Session, plugin_id: str, *,
         raise PluginStateError("插件启用中，先禁用或卸载再清理业务数据")
     if (confirm_id or "") != plugin_id:
         raise PluginStateError("复核 id 不一致，已取消清理")
-    deleted: dict[str, int] = {}
+    tables: dict[str, Any] = {}
     for name in scope:
         table = _table_for(name)
         if table is None:
             raise PluginStateError(f"业务数据表不存在：{name}")
-        result = db.execute(table.delete())
+        tables[name] = table
+    deleted: dict[str, int] = {}
+    for name in _purge_delete_order([tables[n] for n in scope]):
+        result = db.execute(tables[name].delete())
         deleted[name] = int(result.rowcount or 0)
     db.commit()
     return deleted

@@ -357,6 +357,55 @@ def test_purge_unknown_table_rejected(db):
         registry.purge_preview(db, "test.demo")
 
 
+def test_purge_data_deletes_children_before_parents():
+    """DV-45 回归：data_scope 按父表在前声明（工单内置清单正是
+    ["tickets", "ticket_messages"]）时，purge 必须按 FK 依赖序先
+    删子表，否则在开启 FK 约束的库上删父表必撞约束报错。
+
+    本仓测试库（SQLite）默认不开 FK 约束、复现不了，这里用带
+    PRAGMA foreign_keys=ON 的独立引擎复现生产 PG 的约束行为。
+    """
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def _fk_on(dbapi_conn, _record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    models.Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        user = models.WebUser(username="dv45fan", password_hash="x")
+        session.add(user)
+        session.flush()
+        ticket = models.Ticket(user_id=user.id, title="工单", status="open")
+        session.add(ticket)
+        session.flush()
+        session.add(models.TicketMessage(
+            ticket_id=ticket.id, user_id=user.id, message="你好",
+            is_admin=False))
+        session.commit()
+
+        # 与工单内置清单同序声明：父表 tickets 在前、子表在后
+        registry.sync_builtin(
+            session, [_scope_entry(["tickets", "ticket_messages"])])
+        registry.set_enabled(session, "test.demo", False)
+
+        deleted = registry.purge_data(
+            session, "test.demo", confirm_id="test.demo")
+        assert deleted == {"ticket_messages": 1, "tickets": 1}
+        assert session.query(models.Ticket).count() == 0
+        assert session.query(models.TicketMessage).count() == 0
+    finally:
+        session.close()
+        engine.dispose()
+        registry.invalidate_status_cache()
+
+
 # ---------------- core_api 门面 ----------------
 
 def _ctx(host_env):
