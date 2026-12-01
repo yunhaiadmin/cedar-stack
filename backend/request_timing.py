@@ -18,6 +18,10 @@
 - 慢请求（≥ SLOW_LOG_MS）另打一条 warning 日志（归一路径，不带
   原始 id），方便从日志直接定位慢端点。
 - 紧急关停：env REQUEST_TIMING_DISABLED=1 时中间件零开销透传。
+- 播放流单独成组（P99 修复，2026-12-01，台账 L-047）：流请求耗时是
+  整段传输时长，snapshot() 另给 stream 聚合（count/total/max/
+  buckets），供 observability 摘要单独展示；routes 路由表原样保留
+  流路由，top_routes 口径不变。
 """
 from __future__ import annotations
 
@@ -85,14 +89,29 @@ def _record(method: str, path: str, status: int, ms: float) -> None:
         entry["buckets"][_bucket_index(ms)] += 1
 
 
+def _is_stream_route(path: str) -> bool:
+    """归一路径是否播放流（与 observability.is_stream_path 同口径：
+    Videos 家族下以 stream 为文件名的叶子；管理 API 不算）。"""
+    parts = [p.lower() for p in (path or "").split("/") if p]
+    if parts and parts[0] == "emby":
+        parts = parts[1:]
+    if len(parts) < 3 or parts[0] != "videos":
+        return False
+    leaf = parts[-1]
+    return leaf == "stream" or leaf.startswith("stream.")
+
+
 def snapshot() -> dict:
     """当前聚合快照（进程启动以来累计）：{键: {count,total_ms,max_ms,buckets}}。
 
     键形如 "GET /Items/{id}/Images/Primary 200"。分位可由 buckets
-    近似算（见 approx_percentile_ms）。"""
+    近似算（见 approx_percentile_ms）。另含 stream 聚合组（播放流
+    路由的合并直方图，口径见 _is_stream_route；routes 原样不摘）。"""
     with _LOCK:
         items = list(_STATS.items())
     out = {}
+    stream = {"count": 0, "total_ms": 0.0, "max_ms": 0.0,
+              "buckets": [0] * (len(BUCKET_BOUNDS_MS) + 1)}
     for (method, path, status), e in items:
         out[f"{method} {path} {status}"] = {
             "count": e["count"],
@@ -100,8 +119,17 @@ def snapshot() -> dict:
             "max_ms": round(e["max_ms"], 1),
             "buckets": list(e["buckets"]),
         }
+        if _is_stream_route(path):
+            stream["count"] += e["count"]
+            stream["total_ms"] += e["total_ms"]
+            if e["max_ms"] > stream["max_ms"]:
+                stream["max_ms"] = e["max_ms"]
+            for i, n in enumerate(e["buckets"]):
+                stream["buckets"][i] += n
+    stream["total_ms"] = round(stream["total_ms"], 1)
+    stream["max_ms"] = round(stream["max_ms"], 1)
     return {"started_at": _STARTED_AT, "bucket_bounds_ms": list(BUCKET_BOUNDS_MS),
-            "routes": out}
+            "routes": out, "stream": stream}
 
 
 def approx_percentile_ms(entry: dict, q: float) -> float:
