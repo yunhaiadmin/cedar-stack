@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3＋G4，
+"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3＋G4＋G5，
 2026-12-02）。
 
 分工与边界（迁移定格纪律，与第 1 步 go_relay、第 2 步 go_readapi
@@ -53,10 +53,34 @@
   包装层同口径的键归一化（s4.go resolveSessionKey），按归一
   化前原样转发与 Python 本地处理（读归一化后 body）终态一致
   （第 5 步 S4 对拍已证）。
+- 播放片（playback，G5 起）：拦截点在 ``playback_info`` 顶部
+  （protocol-spec §10 第 3 条定版），端点只有 PlaybackInfo 一组
+  （POST/GET ``Items/{id}/PlaybackInfo`` 与 ``Users/{uid}/
+  Items/{id}/PlaybackInfo``，/emby 前缀与裸路径共 8 条注册）。
+  判定分两路：请求带 PlaySessionId（query 参数或 JSON body，
+  客户端续播/换档重请求时可能带回已下发的会话 id）→ **按 S4
+  同款黏性规则**——判定即会话片判定本身（``pick_go_proto_
+  session``：bucket_for_session＋会话片比例），该会话的上报面
+  在哪侧、它的 PlaybackInfo 就在哪侧，不再落用户维度（playback
+  比例再高也不能把已黏住的会话撕到另一侧）；无会话键 → 与
+  reads/writes 同口径按 user_id 分桶（playback 片比例、白名单
+  优先）。回落用读片二态（传输失败/Go 5xx 头出前回落、4xx
+  权威透传）：protocol-spec §5 定版 PlaybackInfo 无写库副作
+  用（预建会话除外）→ 可回落。核查明细：Python 本体的旁路写
+  （探测入队写 emby_items.probe_* 列、门禁拒记 play_access_
+  events、交付计划预计算、起播预热调度）Go 侧 S5 均已同口径
+  移植（probeMaybeEnqueue / notePlayAccess / spawnEnsurePlan；
+  预热本体属 S7），且入队与预计算本身幂等，回落后 Python 重
+  跑不重复落效；一等会话预建（env PLAY_SESSION_FIRST_CLASS_
+  ENABLED 默认关）是唯一真写行：Go 已建行但响应丢失时回落会
+  再建一行无主会话行（awaiting_first_report，靠租约/收尾自然
+  清理），不影响播放与账目——这正是 §5 把预建列为「除外」、
+  以黏性规则兜底的形态：带键重请求恒与上报面同侧，新会话首
+  请求无键可黏、双侧同表同构（S5 对拍已证）。
 
 已挂拦截点的片：``static``/``reads``（G2）、``writes``（G3）、
-``session``（G4）；其余三片（playback/auth/stream）只留键与
-判定结构、**不挂任何拦截点**，留待 G5–G7：
+``session``（G4）、``playback``（G5）；其余两片（auth/stream）
+只留键与判定结构、**不挂任何拦截点**，留待 G6/G7：
 
 - ``static``（第 5 步 S1 静态面）：无用户维度，按**逻辑路径**
   分桶（与 Go 侧 ``gray.go`` 的 ``AllowsPath`` 同口径）：逻辑
@@ -73,6 +97,10 @@
   ``GET /Sessions``（列表读、无单一会话键）、``Capabilities``
   （双边恒 success 的空壳、无键无状态）、``Logout``（令牌域
   写、无会话键）恒走 Python，理由逐条记于 G4 交付报告。
+- ``playback``（第 5 步 S5 播放信息面）：拦截点只在
+  ``playback_info`` 顶部；默认按 user_id 分桶（与 reads/
+  writes 同口径），请求带 PlaySessionId 时改按 session_key
+  黏性判定（与 session 片同一判定函数，见上文播放片条目）。
 
 开关（SystemConfig 热读，store 60 秒 TTL；无行＝全关。键名以
 Go 侧 ``internal/proto/gray.go`` 已实现口径为真源，G0 已在
@@ -115,8 +143,9 @@ KEY_GO_PROTO_BASE_URL = "go_proto_base_url"
 SLICES = ("static", "reads", "writes", "session", "playback",
           "auth", "stream")
 
-#: 已挂拦截点的片（G2: static/reads；G3: +writes；G4: +session）。
-WIRED_SLICES = ("static", "reads", "writes", "session")
+#: 已挂拦截点的片（G2: static/reads；G3: +writes；G4: +session；
+#: G5: +playback）。
+WIRED_SLICES = ("static", "reads", "writes", "session", "playback")
 
 
 def _slice_percent_key(slice_):
@@ -127,6 +156,7 @@ KEY_GO_PROTO_PERCENT_STATIC = _slice_percent_key("static")
 KEY_GO_PROTO_PERCENT_READS = _slice_percent_key("reads")
 KEY_GO_PROTO_PERCENT_WRITES = _slice_percent_key("writes")
 KEY_GO_PROTO_PERCENT_SESSION = _slice_percent_key("session")
+KEY_GO_PROTO_PERCENT_PLAYBACK = _slice_percent_key("playback")
 
 GO_PROTO_PERCENT_DEFAULT = 0
 GO_PROTO_BASE_URL_DEFAULT = "http://aetrix-go-proto:18083"
@@ -146,6 +176,9 @@ DESCRIPTIONS = {
     KEY_GO_PROTO_PERCENT_SESSION: (
         "Go 协议面会话片比例（0–100，按 session_key 黏性分桶，"
         "覆盖全局；用户白名单不参与本片判定）"),
+    KEY_GO_PROTO_PERCENT_PLAYBACK: (
+        "Go 协议面播放片比例（0–100，按用户稳定分桶，覆盖全局；"
+        "请求带 PlaySessionId 时改按会话片黏性判定）"),
     KEY_GO_PROTO_ALLOWLIST: (
         "Go 协议面灰度用户白名单（逗号分隔的站内用户 id，"
         "命中即走 Go；仅用户片判定用）"),
@@ -359,6 +392,37 @@ def go_proto_session_route(db=None, session_key=None):
     """
     try:
         return (pick_go_proto_session(db, session_key),
+                go_proto_base_url(db))
+    except Exception:  # noqa: BLE001 — 判定异常按关处理
+        return False, GO_PROTO_BASE_URL_DEFAULT
+
+
+def pick_go_proto_playback(db=None, *, user_id=None, session_key=None):
+    """playback 片判定：本次 PlaybackInfo 是否交给 Go proto。
+
+    判定序（设计稿 §1.2 播放行＋protocol-spec §5 S5 行）：
+    session_key 在场（非空）→ **会话黏性优先**：判定即会话片
+    判定本身（pick_go_proto_session，bucket_for_session＋会话
+    片比例），不再落用户维度——该会话的上报面在哪侧，它的
+    PlaybackInfo 就在哪侧，playback 比例与用户白名单都不能把
+    已黏住的会话撕到另一侧；无会话键 → 与 reads/writes 同口
+    径（pick_go_proto 的 playback 片：白名单优先、按 user_id
+    分桶 < playback 片有效比例，匿名恒 False）。
+    """
+    key = (session_key or "").strip()
+    if key:
+        return pick_go_proto_session(db, key)
+    return pick_go_proto(db, "playback", user_id=user_id)
+
+
+def go_proto_playback_route(db=None, *, user_id=None, session_key=None):
+    """playback 片一站式判定：返回 (是否走 Go, base_url)。
+
+    读失败一律 (False, 默认址)，等价于开关关。
+    """
+    try:
+        return (pick_go_proto_playback(db, user_id=user_id,
+                                       session_key=session_key),
                 go_proto_base_url(db))
     except Exception:  # noqa: BLE001 — 判定异常按关处理
         return False, GO_PROTO_BASE_URL_DEFAULT
@@ -810,3 +874,62 @@ def maybe_forward_session(request, user, db, *, session_key=None,
         return forward_proto(request, base_url=base, slice_="session")
     return forward_proto_writes(request, base_url=base,
                                 slice_="session")
+
+
+def _playback_session_key(request):
+    """从 PlaybackInfo 请求里取客户端带回的 PlaySessionId。
+
+    来源两处：query 参数 ``PlaySessionId`` 优先，其次已缓存的
+    JSON body 同名字段（playback_info 是 async handler，顶部已
+    ``await request.body()`` 把原始体读进缓存，此处只读缓存、
+    不触发二次读流）。取不到/为空/体不是 JSON 对象 → None
+    （按无会话键走用户维度判定）。提取失败绝不外抛。
+    """
+    try:
+        raw = request.query_params.get("PlaySessionId")
+    except Exception:  # noqa: BLE001 — 取键失败按无键处理
+        raw = None
+    if raw and str(raw).strip():
+        return str(raw).strip()
+    body = getattr(request, "_body", None)
+    if body:
+        try:
+            import json
+
+            data = json.loads(body)
+        except Exception:  # noqa: BLE001 — 体非 JSON 按无键处理
+            data = None
+        if isinstance(data, dict):
+            value = data.get("PlaySessionId")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def maybe_forward_playback(request, user, db):
+    """playback 片拦截入口（G5）：命中灰度且 Go 健康 → 返回 Go
+    的响应；未命中/回落 → 返回 None，调用方走本地现行组装
+    （与开关关时逐字一致）。
+
+    调用点只在 ``playback_info`` 顶部（鉴权依赖之后）。判定
+    两路（pick_go_proto_playback）：请求带 PlaySessionId →
+    会话片黏性判定（与该会话的上报面同侧）；无键 → 按
+    user_id 分桶（白名单优先）。转发走读片二态（forward_
+    proto）：传输失败/Go 5xx 头出前回落、4xx 权威透传——
+    PlaybackInfo 无写库副作用（预建会话除外，见模块头注
+    播放片条目）。user 为 None（匿名）且无会话键恒不转发；
+    带会话键时 user 为 None 同样不转发（拦截点在鉴权依赖
+    之后，匿名到不了这里，此处只是防御）。
+    """
+    if request is None or user is None:
+        return None
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        return None
+    key = _playback_session_key(request)
+    with _config_session(db) as session:
+        ok, base = go_proto_playback_route(
+            session, user_id=user_id, session_key=key)
+    if not ok:
+        return None
+    return forward_proto(request, base_url=base, slice_="playback")

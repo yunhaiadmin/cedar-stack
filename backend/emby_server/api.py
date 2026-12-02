@@ -2807,6 +2807,18 @@ def _maybe_go_proto_writes(request, user, db):
     return _go_proto.maybe_forward_writes(request, user, db)
 
 
+def _maybe_go_proto_playback(request, user, db):
+    """Go proto 灰度·播放片拦截（迁移第 5 步灰度接线 G5）：判定
+    口径——请求带 PlaySessionId 时按会话片黏性判定（与该会话
+    上报面同侧）、无键按 user_id 分桶；转发口径同只读片（可
+    回落、4xx 透传），见 go_proto 头注播放片条目。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_playback(request, user, db)
+
+
 @emby_router.get("/emby/Users/{user_id}/Views")
 @emby_router.get("/Users/{user_id}/Views")
 def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
@@ -6830,6 +6842,11 @@ async def playback_info(
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
 ):
+    await request.body()             # 先把原始体读进缓存：灰度转发要用，下面的 json() 走同一份缓存
+    # Go proto 灰度·播放片（G5）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_playback(request, user, db)
+    if _fwd is not None:
+        return _fwd
     # 播放链路耗时日志（[play-timing]）：定位"点播放→出画面"慢在哪。
     # 开关：PLAY_TIMING_LOG=0 关闭。只加日志，不改逻辑。
     from backend.emby_server.play_timing import new_timer
