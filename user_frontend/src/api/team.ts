@@ -63,6 +63,11 @@ export type TeamMemberRow = {
   is_active: boolean
   joined_at: string | null
   expires_at: string | null
+  /** 成员级设置（2026-12-02）：未设为 null，expires_at /
+   * traffic_quota_bytes 已由后端按「个人设置优先」合成 */
+  member_expires_at: string | null
+  member_traffic_quota_bytes: number | null
+  member_reset_day: number | null
   traffic_quota_bytes: number
   /** 本周期已用字节：团队行由后端计量；家庭版成员行无分账用量，恒为 null（页面显示 '—'） */
   traffic_used_bytes: number | null
@@ -139,9 +144,16 @@ export const teamsApi = {
     idempotency_key: string
   }) => api.post<never, TeamPurchaseResult>('/api/user/teams/purchase', data),
 
-  /** 团长创建成员子账号（用户名 3–32 位字母/数字/下划线，密码至少 6 位） */
-  createMember: (data: { username: string; password: string }) =>
-    api.post<never, TeamMemberRow>('/api/user/teams/members', data),
+  /** 团长创建成员子账号（用户名/密码校验走全站单口径；成员级设置
+   * 语义见 backend/sub_accounts.resolve_member_settings） */
+  createMember: (data: {
+    username: string
+    password: string
+    valid_days?: number
+    valid_until?: string
+    traffic_quota_gb?: number
+    reset_day?: number
+  }) => api.post<never, TeamMemberRow>('/api/user/teams/members', data),
 
   /** 移除成员：删归属行＋软禁用账号 */
   removeMember: (userId: number) =>

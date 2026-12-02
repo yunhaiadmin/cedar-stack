@@ -593,6 +593,16 @@ def login(request: Request, req: LoginRequest, db: Session = Depends(get_db)):
             detail="账户已被禁用",
         )
         raise HTTPException(status_code=403, detail="账户已被禁用")
+    # 成员自身有效期上限已过（2026-12-02）：与禁用同为 403 拒绝，
+    # 判定单口 sub_accounts.member_expired（主账号恒不命中）。
+    from backend import sub_accounts as _sub_accounts_login
+    if _sub_accounts_login.member_expired(user):
+        record_event(
+            db, username=user.username, user_id=user.id, ip=log_ip(request),
+            agent=user_agent(request), success=False, reason="portal_login_failed",
+            detail="成员账号有效期已到期",
+        )
+        raise HTTPException(status_code=403, detail="成员账号有效期已到期，请联系主账号")
 
     # 动态验证码（TOTP）：密码对了才走到这一步。已启用的账号必须带码，
     # 缺码/错码与密码错误同走 401 + 安全日志（detail 区分），防第二因子被绕过。

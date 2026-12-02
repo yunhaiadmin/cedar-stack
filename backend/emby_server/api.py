@@ -2260,7 +2260,11 @@ def authenticate_by_name(
             verify_password(password, DUMMY_PASSWORD_HASH)
         return _auth_fail()
 
-    if not user.is_active or not password:
+    # 成员自身有效期上限已过与禁用同口径拒登（2026-12-02，判定单口
+    # sub_accounts.member_expired；主账号恒不命中）。
+    from backend import sub_accounts as _sub_accounts_auth
+    if not user.is_active or not password \
+            or _sub_accounts_auth.member_expired(user):
         return _auth_fail()
 
     # 密码校验（账号统一，2026-11-19）：只验网站密码 password_hash，

@@ -334,11 +334,24 @@ def team_period(team: models.Team, now: Optional[datetime] = None):
     return traffic_quota.period_bounds(anchor, ref)
 
 
+def member_period(db: Session, team: models.Team, user_id: int,
+                  now: Optional[datetime] = None):
+    """成员个人流量周期 [start, end)：设了个人重置日
+    （WebUser.member_reset_day）时按个人锚点，否则团队周期。
+    与 traffic_quota.member_cap_exhausted 的周期口径一致。"""
+    user = db.get(models.WebUser, int(user_id))
+    reset_day = getattr(user, "member_reset_day", None) if user else None
+    if reset_day:
+        ref = (now or datetime.now()).date()
+        return traffic_quota.period_bounds(int(reset_day), ref)
+    return team_period(team, now)
+
+
 def member_usage_bytes(db: Session, team: models.Team, user_id: int,
                        now: Optional[datetime] = None) -> int:
-    """成员本人在团队当前周期内的计量字节（日账 relay+local 求和）。"""
+    """成员本人在其流量周期内的计量字节（日账 relay+local 求和）。"""
     from backend.emby_server import models as em
-    start, end = team_period(team, now)
+    start, end = member_period(db, team, user_id, now)
     total = (db.query(func.coalesce(
         func.sum(em.TrafficUsageDaily.relay_bytes
                  + em.TrafficUsageDaily.local_bytes), 0))
@@ -381,9 +394,17 @@ def member_payload(db: Session, team: models.Team, row: models.TeamMember,
     展示口径；实际用量走团队池共享，见模块 docstring）。"""
     user = db.get(models.WebUser, row.user_id)
     limit = team.plan_member_limit or 0
-    quota = (team.plan_traffic_bytes or 0) // limit if limit > 0 else 0
+    # 成员级设置优先（2026-12-02）：个人额度覆盖均分展示、个人有效期
+    # 上限覆盖套餐到期、个人重置日覆盖团队周期；未设回落现行口径。
+    member_cap = getattr(user, "member_traffic_quota_bytes", None) \
+        if user else None
+    member_exp = getattr(user, "member_expires_at", None) if user else None
+    member_reset = getattr(user, "member_reset_day", None) if user else None
+    quota = member_cap if member_cap is not None else (
+        (team.plan_traffic_bytes or 0) // limit if limit > 0 else 0)
     used = member_usage_bytes(db, team, row.user_id, now)
-    start, end = team_period(team, now)
+    start, end = member_period(db, team, row.user_id, now)
+    expires_at = member_exp or team.plan_expires_at
     return {
         "id": row.id,
         "user_id": row.user_id,
@@ -392,8 +413,10 @@ def member_payload(db: Session, team: models.Team, row: models.TeamMember,
         "role": row.role,
         "is_active": bool(user.is_active) if user else False,
         "joined_at": row.joined_at.isoformat() if row.joined_at else None,
-        "expires_at": team.plan_expires_at.isoformat()
-            if team.plan_expires_at else None,
+        "expires_at": expires_at.isoformat() if expires_at else None,
+        "member_expires_at": member_exp.isoformat() if member_exp else None,
+        "member_traffic_quota_bytes": member_cap,
+        "member_reset_day": member_reset,
         "traffic_quota_bytes": quota,
         "traffic_used_bytes": used,
         "traffic_used_pct": round(used * 100.0 / quota, 1) if quota else None,
@@ -563,11 +586,16 @@ def _require_owned_team(db: Session, user: models.WebUser) -> models.Team:
 
 
 def create_member(db: Session, owner: models.WebUser, *,
-                  username: str, password: str) -> models.WebUser:
+                  username: str, password: str,
+                  valid_days=None, valid_until=None,
+                  traffic_quota_gb=None,
+                  reset_day=None) -> models.WebUser:
     """团长创建成员子账号：WebUser(parent=团长)＋team_members 归属行。
 
     用户名/密码/撞名口径与家庭子账号（sub_accounts）同源；上限按
     团队子账户配额数成员行，不走家庭套餐的 sub_account_limit。
+    成员级设置（有效期/个人额度/重置日）语义走 sub_accounts 的
+    resolve_member_settings，有效期钳到团队套餐到期。
     """
     team = _require_owned_team(db, owner)
     uname = (username or "").strip()
@@ -585,9 +613,16 @@ def create_member(db: Session, owner: models.WebUser, *,
     if active_member_count(db, team.id) >= limit:
         raise TeamError(
             f"团队成员已达上限（{limit} 个子账号）", "limit_reached")
+    try:
+        settings = sub_accounts.resolve_member_settings(
+            valid_days=valid_days, valid_until=valid_until,
+            traffic_quota_gb=traffic_quota_gb, reset_day=reset_day,
+            cap_expires_at=team.plan_expires_at)
+    except ValueError as exc:
+        raise TeamError(str(exc), "bad_member_settings") from exc
     member = models.WebUser(
         username=uname, password_hash=hash_password(password),
-        parent_user_id=owner.id, is_active=True)
+        parent_user_id=owner.id, is_active=True, **settings)
     db.add(member)
     db.flush()
     db.add(models.TeamMember(

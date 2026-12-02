@@ -39,6 +39,7 @@ _STATUS_BY_CODE = {
     "username_taken": 409,
     "bad_username": 400,
     "bad_password": 400,
+    "bad_member_settings": 400,
     "not_found": 404,
 }
 
@@ -52,6 +53,13 @@ def _error_response(exc: sub_accounts_service.SubAccountError) -> JSONResponse:
 class SubAccountCreateRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=32)
     password: str = Field(..., min_length=6, max_length=128)
+    # 成员级设置（2026-12-02，全部可选）：有效期按天数或指定日期
+    # 二选一、流量额度 GB（0/缺省 = 不限）、每月重置日 1–28；
+    # 校验与钳制在服务层 resolve_member_settings 一处。
+    valid_days: int | None = None
+    valid_until: str | None = None
+    traffic_quota_gb: float | None = None
+    reset_day: int | None = None
 
 
 @sub_accounts_router.get("/sub-accounts")
@@ -71,7 +79,9 @@ def create_sub_account(req: SubAccountCreateRequest,
                             content={"detail": "操作太频繁，请稍后再试"})
     try:
         user = sub_accounts_service.create_sub_account(
-            db, current_user, req.username, req.password)
+            db, current_user, req.username, req.password,
+            valid_days=req.valid_days, valid_until=req.valid_until,
+            traffic_quota_gb=req.traffic_quota_gb, reset_day=req.reset_day)
     except sub_accounts_service.SubAccountError as exc:
         return _error_response(exc)
     return {
@@ -82,6 +92,10 @@ def create_sub_account(req: SubAccountCreateRequest,
             "is_active": bool(user.is_active),
             "created_at": (user.created_at.isoformat()
                            if user.created_at else None),
+            "member_expires_at": (user.member_expires_at.isoformat()
+                                  if user.member_expires_at else None),
+            "member_traffic_quota_bytes": user.member_traffic_quota_bytes,
+            "member_reset_day": user.member_reset_day,
         },
     }
 
