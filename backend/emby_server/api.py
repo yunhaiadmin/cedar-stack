@@ -3471,6 +3471,35 @@ def _dedup_dropped_ids(query, db) -> Optional[set]:
 _ITEMS_SLOW_LOG_MS = 500.0  # _query_items 分段计时慢日志阈值（ms）；测试可 monkeypatch
 
 
+def _apply_search_gram_prefilter(query, db: Session, search: str):
+    """P99 修复（L-047）：给搜索查询叠加字元预筛（函数族见 database.py）。
+
+    先用保存点探针取 aetrix_search_tsquery(变体集)：函数未迁移（旧库 /
+    非 PG）探针失败 → 原样返回 query，搜索回落原 ILIKE 扫描；任一变体
+    提不出字元（纯符号词）时函数返回 NULL → 同样不预筛。预筛是必要
+    条件过滤（命中 ⇒ 变体全部 bigram 必在条目 gram 集里，无假阴性），
+    原 ILIKE 条件原样保留作 recheck，结果集与排序逐条不变。Go
+    readapi 同口径（internal/readapi/items.go）。
+    """
+    from sqlalchemy import text
+
+    try:
+        with db.begin_nested():
+            tsquery = db.execute(
+                text("SELECT aetrix_search_tsquery(:variants)"),
+                {"variants": search_variants(search)},
+            ).scalar()
+    except Exception:  # noqa: BLE001
+        return query
+    if tsquery is None:
+        return query
+    return query.filter(text(
+        "aetrix_item_search_vec(emby_items.name, emby_items.original_title, "
+        "emby_items.sort_name, emby_items.aliases, emby_items.pinyin_full, "
+        "emby_items.pinyin_initials) @@ CAST(:search_tsquery AS tsquery)"
+    ).bindparams(search_tsquery=tsquery))
+
+
 def _query_items(request: Request, user: models.WebUser, db: Session, base: str) -> dict:
     q = request.query_params
     parent_id = q.get("ParentId")
@@ -3708,6 +3737,7 @@ def _query_items(request: Request, user: models.WebUser, db: Session, base: str)
             ])
         if clauses:
             query = query.filter(or_(*clauses))
+            query = _apply_search_gram_prefilter(query, db, search)
 
     # 分类筛选：关联表命中（索引）为主，老库未回填完时自动退回文本列 ILIKE
     genre_names = [g for g in genres if g] or _synthetic_names("Genre", "GenreIds")

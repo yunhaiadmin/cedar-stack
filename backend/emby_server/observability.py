@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -98,12 +99,40 @@ def _normalize_path(path: str) -> str:
 _LOGIN_PATTERNS = ("/api/auth/login", "/api/login", "/emby/users/authenticate")
 _PLAYBACK_PATTERNS = ("/api/play", "/api/stream", "/emby/videos/", "/videos/")
 
+# 播放流分类（P99 修复，2026-12-01，台账 L-047）：流请求的耗时是整段
+# 播放/传输时长（生产实测 max 102280ms），不是 API 响应延迟，混进
+# global_p99 会把阈值报警口径常年顶 warn、淹没真 API 慢请求。流路由
+# 全集 = Videos 家族下以 stream 为文件名的叶子：视频字节流
+# （/emby/Videos/{id}/stream[.ext]、/Videos/{id}/stream[.ext]）与字幕
+# 流（.../Subtitles/.../Stream.{fmt}，含带 media_source_id 与
+# start_ticks 的变体）。只认叶子名：/emby/stream-ranges、
+# /stream-path-policies/* 是管理 API、Videos 家族的 Images 等非流
+# 叶子都不在此列。流样本单独成组（_LAT_STREAM），可见性不丢。
+_STREAM_LEAF_RE = re.compile(r"^stream(\..+)?$")
+
+
+def is_stream_path(path: str) -> bool:
+    """路径是否播放流（视频/字幕流）。大小写不敏感，按段判定。"""
+    parts = [p for p in (path or "").lower().split("/") if p]
+    if parts and parts[0] == "emby":
+        parts = parts[1:]
+    if len(parts) < 3 or parts[0] != "videos":
+        return False
+    return bool(_STREAM_LEAF_RE.match(parts[-1]))
+
+
 _MAX_SAMPLES = 2000  # 每个路由组最多保留的样本数
 
 _lock = threading.Lock()
 # (normalized_path, method) -> deque[(elapsed_ms, status_code, ts)]
 _LAT: dict[tuple[str, str], deque] = {}
+# 流组样本（与 _LAT 同构，单独成组，不进 global 口径）
+_LAT_STREAM: dict[tuple[str, str], deque] = {}
 _counters: dict[str, int] = {"requests": 0, "logins": 0, "playbacks": 0, "errors": 0}
+# global_error_ratio 的口径计数（P99 修复 L-047）：api 组与流组分开，
+# _counters 保持全量口径供 totals 展示不变。
+_api_counters: dict[str, int] = {"requests": 0, "errors": 0}
+_stream_counters: dict[str, int] = {"requests": 0, "errors": 0}
 
 
 def record_request(path: str, method: str, status_code: int, elapsed_ms: float) -> None:
@@ -113,15 +142,21 @@ def record_request(path: str, method: str, status_code: int, elapsed_ms: float) 
     try:
         key = (_normalize_path(path), method.upper())
         now = time.monotonic()
+        stream = is_stream_path(path)
         with _lock:
-            dq = _LAT.get(key)
+            lat = _LAT_STREAM if stream else _LAT
+            dq = lat.get(key)
             if dq is None:
                 dq = deque(maxlen=_MAX_SAMPLES)
-                _LAT[key] = dq
+                lat[key] = dq
             dq.append((elapsed_ms, status_code, now))
             _counters["requests"] += 1
             if status_code >= 500:
                 _counters["errors"] += 1
+            group = _stream_counters if stream else _api_counters
+            group["requests"] += 1
+            if status_code >= 500:
+                group["errors"] += 1
             lp = path.lower()
             if any(p in lp for p in _LOGIN_PATTERNS):
                 _counters["logins"] += 1
@@ -142,41 +177,65 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f)
 
 
+def _route_rows(items, top_n: int) -> tuple[list[dict], list[float]]:
+    """(路由组样本快照) → (按量排序的路由行, 全部样本升序)。"""
+    routes = []
+    all_samples: list[float] = []
+    for (path, method), dq in items:
+        samples = [s[0] for s in dq]
+        errors = sum(1 for s in dq if s[1] >= 500)
+        total = len(dq)
+        if not samples:
+            continue
+        samples.sort()
+        all_samples.extend(samples)
+        routes.append({
+            "route": f"{method} {path}",
+            "count": total,
+            "p50_ms": round(_percentile(samples, 0.5), 1),
+            "p99_ms": round(_percentile(samples, 0.99), 1),
+            "max_ms": round(samples[-1], 1),
+            "error_ratio": round(errors / total, 4) if total else 0.0,
+        })
+    routes.sort(key=lambda r: r["count"], reverse=True)
+    all_samples.sort()
+    return routes[:top_n], all_samples
+
+
 def api_stats(top_n: int = 20) -> dict[str, Any]:
-    """各路由组的 P50/P99/错误率。只统计，不打 API。"""
+    """各路由组的 P50/P99/错误率。只统计，不打 API。
+
+    global_* 口径只算 API 组（P99 修复 L-047）：播放流耗时是整段传输
+    时长，单独在 stream 组里给计数/错误率/P99/最大值与路由明细，
+    totals 仍是全量口径（流计入总请求数），老字段一个不少。
+    """
     out: dict[str, Any] = {"routes": [], "totals": {}}
     try:
         with _lock:
             totals = dict(_counters)
+            api_counters = dict(_api_counters)
+            stream_counters = dict(_stream_counters)
             items = list(_LAT.items())
-        routes = []
-        for (path, method), dq in items:
-            samples = [s[0] for s in dq]
-            errors = sum(1 for s in dq if s[1] >= 500)
-            total = len(dq)
-            if not samples:
-                continue
-            samples.sort()
-            routes.append({
-                "route": f"{method} {path}",
-                "count": total,
-                "p50_ms": round(_percentile(samples, 0.5), 1),
-                "p99_ms": round(_percentile(samples, 0.99), 1),
-                "max_ms": round(samples[-1], 1),
-                "error_ratio": round(errors / total, 4) if total else 0.0,
-            })
-        routes.sort(key=lambda r: r["count"], reverse=True)
-        out["routes"] = routes[:top_n]
+            stream_items = list(_LAT_STREAM.items())
+        routes, all_samples = _route_rows(items, top_n)
+        out["routes"] = routes
         out["totals"] = totals
-        # 全局 P99（跨路由，用于红黄灯）
-        all_samples: list[float] = []
-        with _lock:
-            for dq in _LAT.values():
-                all_samples.extend(s[0] for s in dq)
-        all_samples.sort()
+        # 全局 P99（跨 API 路由，用于红黄灯；流组不进）
         out["global_p99_ms"] = round(_percentile(all_samples, 0.99), 1)
         out["global_error_ratio"] = round(
-            totals.get("errors", 0) / totals["requests"], 4) if totals.get("requests") else 0.0
+            api_counters["errors"] / api_counters["requests"], 4) \
+            if api_counters.get("requests") else 0.0
+        stream_routes, stream_samples = _route_rows(stream_items, top_n)
+        s_req = stream_counters.get("requests", 0)
+        s_err = stream_counters.get("errors", 0)
+        out["stream"] = {
+            "requests": s_req,
+            "errors": s_err,
+            "error_ratio": round(s_err / s_req, 4) if s_req else 0.0,
+            "p99_ms": round(_percentile(stream_samples, 0.99), 1),
+            "max_ms": round(stream_samples[-1], 1) if stream_samples else 0.0,
+            "routes": stream_routes,
+        }
     except Exception as exc:  # noqa: BLE001
         logger.debug("计算 API 指标失败: %s", exc)
     return out
@@ -186,8 +245,13 @@ def reset_metrics() -> None:
     """测试隔离用：清空进程内指标。"""
     with _lock:
         _LAT.clear()
+        _LAT_STREAM.clear()
         for k in _counters:
             _counters[k] = 0
+        for k in _api_counters:
+            _api_counters[k] = 0
+        for k in _stream_counters:
+            _stream_counters[k] = 0
 
 
 # ---------------------------------------------------------------------------
@@ -406,10 +470,19 @@ def _request_timing_summary(top_n: int = 10) -> dict:
                 "max_ms": e.get("max_ms", 0),
             })
         rows.sort(key=lambda r: r["count"], reverse=True)
+        sgrp = snap.get("stream") or {}
+        s_count = int(sgrp.get("count") or 0)
         return {"started_at": snap.get("started_at"),
                 "bucket_bounds_ms": snap.get("bucket_bounds_ms"),
                 "total_routes": len(rows),
-                "top_routes": rows[:top_n]}
+                "top_routes": rows[:top_n],
+                # P99 修复（L-047）：流组聚合（与 routes/top_routes 并存，
+                # 路由表原样不摘，流的量级在这里单独看）。
+                "stream": {
+                    "count": s_count,
+                    "p99_ms": _rt.approx_percentile_ms(sgrp, 0.99) if s_count else 0.0,
+                    "max_ms": sgrp.get("max_ms", 0),
+                }}
     except Exception as exc:  # noqa: BLE001 — 摘要失败不影响探针
         logger.debug("请求耗时摘要读取失败: %s", exc)
         return {"total_routes": 0, "top_routes": []}
@@ -426,6 +499,9 @@ def _probe_api() -> dict:
             "global_error_ratio": err,
             "totals": stats.get("totals", {}),
             "top_routes": stats.get("routes", []),
+            # P99 修复（L-047）：流组单独成组（计数/错误率/P99/路由明细），
+            # 不进 global 口径与本探针的报警判定。
+            "stream": stats.get("stream", {}),
             # R-03：后端请求耗时直方图摘要（只加新键，老字段不动）。
             "request_timing": _request_timing_summary(),
         }

@@ -1743,6 +1743,144 @@ def _ensure_index(existing_tables: set, table: str, name: str, columns: str,
         logger.info(message)
 
 
+# P99 修复（2026-12-01，台账 L-047）：搜索字元预筛的 SQL 函数族。
+# 背景：pg_trgm 从「%词%」模式里提取 trigram 的前提是词里有 ≥3 字符的
+# 字面量段，1–2 字中文词（最常见的搜索形态）提不出任何 trigram，六列
+# GIN 索引必然闲置、ILIKE 退化为全 subset 扫描，COUNT 与候选查询各扫
+# 一遍（生产实测规范请求 COUNT 184ms、全程约 1s，global_p99 主因）。
+# 字元法：把六个搜索字段的全部 unigram+bigram 汇成 tsvector，做表达式
+# GIN 索引。任一变体在任一字段命中 ⇒ 该变体的全部 bigram 必在条目
+# gram 集里（必要条件、无假阴性；跨字段假阳性由原 ILIKE recheck 剔
+# 除），查询侧先 @@ 预筛、ILIKE 原样保留，结果集与排序逐条不变。
+# 任一变体提不出字元（纯符号词）时 aetrix_search_tsquery 返回 NULL，
+# 查询侧据此整请求不预筛、回落原扫描。函数定义以本文件为唯一真源：
+# 每次启动 CREATE OR REPLACE 刷回仓库版本。
+_SEARCH_GRAM_FUNCTION_DDLS: tuple[str, ...] = (
+    """
+CREATE OR REPLACE FUNCTION aetrix_grams_of(s text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  run text;
+  i int;
+  grams text[] := '{}';
+BEGIN
+  IF s IS NULL THEN
+    RETURN '';
+  END IF;
+  s := lower(s);
+  FOR run IN SELECT m[1] FROM regexp_matches(s, '[[:alnum:]]+', 'g') AS m LOOP
+    FOR i IN 1 .. char_length(run) LOOP
+      grams := grams || substring(run, i, 1);
+    END LOOP;
+    FOR i IN 1 .. char_length(run) - 1 LOOP
+      grams := grams || substring(run, i, 2);
+    END LOOP;
+  END LOOP;
+  IF array_length(grams, 1) IS NULL THEN
+    RETURN '';
+  END IF;
+  RETURN (SELECT string_agg(DISTINCT g, ' ') FROM unnest(grams) AS g);
+END $$;
+""",
+    """
+CREATE OR REPLACE FUNCTION aetrix_item_grams(
+  p_name text, p_original_title text, p_sort_name text,
+  p_aliases text, p_pinyin_full text, p_pinyin_initials text
+) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT aetrix_grams_of(concat_ws(' ',
+    coalesce(p_name, ''), coalesce(p_original_title, ''),
+    coalesce(p_sort_name, ''), coalesce(p_aliases, ''),
+    coalesce(p_pinyin_full, ''), coalesce(p_pinyin_initials, '')))
+$$;
+""",
+    """
+CREATE OR REPLACE FUNCTION aetrix_item_search_vec(
+  p_name text, p_original_title text, p_sort_name text,
+  p_aliases text, p_pinyin_full text, p_pinyin_initials text
+) RETURNS tsvector
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT to_tsvector('simple', aetrix_item_grams(
+    p_name, p_original_title, p_sort_name,
+    p_aliases, p_pinyin_full, p_pinyin_initials))
+$$;
+""",
+    """
+CREATE OR REPLACE FUNCTION aetrix_search_tsquery(variants text[])
+RETURNS tsquery
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  v text;
+  run text;
+  i int;
+  vq text;
+  parts text[] := '{}';
+  grams text[];
+BEGIN
+  IF variants IS NULL OR array_length(variants, 1) IS NULL THEN
+    RETURN NULL;
+  END IF;
+  FOREACH v IN ARRAY variants LOOP
+    v := lower(coalesce(v, ''));
+    grams := '{}';
+    FOR run IN SELECT m[1] FROM regexp_matches(v, '[[:alnum:]]+', 'g') AS m LOOP
+      IF char_length(run) = 1 THEN
+        grams := grams || run;
+      ELSE
+        FOR i IN 1 .. char_length(run) - 1 LOOP
+          grams := grams || substring(run, i, 2);
+        END LOOP;
+      END IF;
+    END LOOP;
+    IF array_length(grams, 1) IS NULL THEN
+      RETURN NULL;
+    END IF;
+    SELECT string_agg(g, ' & ') INTO vq
+      FROM (SELECT DISTINCT g FROM unnest(grams) AS g) d;
+    parts := parts || ('(' || vq || ')');
+  END LOOP;
+  RETURN to_tsquery('simple', array_to_string(parts, ' | '));
+END $$;
+""",
+)
+
+
+def _ensure_search_gram_index(existing_tables: set) -> None:
+    """P99 修复（L-047）：建字元预筛函数族与 idx_item_search_grams。
+
+    不走 _LEGACY_INDEXES 元组：表达式索引不合它的列名规格，且必须先有
+    函数。失败只警告不拦启动（与 _migrate_drop_redundant_item_indexes
+    同口径）——查询侧双端都对函数/索引缺失做了降级（探针失败或返回
+    NULL 即不预筛），索引纯属加速件，缺了搜索照常正确只是慢。
+    索引构建与 trgm 索引同口径：普通 CREATE INDEX 在启动迁移期一次
+    性完成（41 万行量级实测约 46 秒 @1.5 核，生产机更快）。
+    回滚：DROP INDEX idx_item_search_grams；四个 aetrix_* 函数可留
+    （无引用即无副作用）或一并 DROP FUNCTION。
+    """
+    from sqlalchemy import inspect, text
+
+    if engine.dialect.name != "postgresql":
+        return
+    if "emby_items" not in existing_tables:
+        return
+    try:
+        with engine.begin() as conn:
+            for ddl in _SEARCH_GRAM_FUNCTION_DDLS:
+                conn.execute(text(ddl))
+        names = {ix["name"] for ix in inspect(engine).get_indexes("emby_items")}
+        if "idx_item_search_grams" in names:
+            return
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_item_search_grams "
+                "ON emby_items USING gin (aetrix_item_search_vec("
+                "name, original_title, sort_name, aliases, "
+                "pinyin_full, pinyin_initials))"))
+        logger.info("  已迁移: emby_items.idx_item_search_grams（搜索字元预筛 GIN 索引）")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"  ⚠️ 搜索字元预筛索引迁移跳过: {exc}")
+
+
 def _ensure_legacy_indexes(existing_tables: set) -> None:
     """按 :data:`_LEGACY_INDEXES` 逐条补索引（含 idx_item_merged_into_id、idx_person_item_tmdb 等）"""
     from sqlalchemy import text
@@ -1765,6 +1903,7 @@ def _ensure_legacy_indexes(existing_tables: set) -> None:
                 conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_stat_statements"))
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"  ⚠️ pg_stat_statements 扩展安装跳过: {exc}")
+    _ensure_search_gram_index(existing_tables)
     for spec in _LEGACY_INDEXES:
         _ensure_index(existing_tables, *spec)
 
