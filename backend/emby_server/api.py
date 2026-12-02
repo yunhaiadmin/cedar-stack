@@ -2825,6 +2825,19 @@ def _maybe_go_proto_playback(request, user, db):
     return _go_proto.maybe_forward_playback(request, user, db)
 
 
+def _maybe_go_proto_stream(request, user, db):
+    """Go proto 灰度·流片拦截（迁移第 5 步灰度接线 G6）：判定
+    口径——请求带 PlaySessionId 时按会话片黏性判定（与该会话
+    上报面同侧）、无键按 user_id 分桶；转发走 stream 专用变体
+    （补 Range 头、专用客户端），回落同只读片二态，见
+    go_proto 头注流片条目。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_stream(request, user, db)
+
+
 def _maybe_go_proto_auth(request, db, user=None):
     """Go proto 灰度·鉴权片拦截（迁移第 5 步灰度接线 G7）：判定
     两段式（全量段/白名单段，不设比例分桶），转发不回落（命
@@ -7791,6 +7804,12 @@ async def video_stream(
     user: models.WebUser = Depends(get_play_user),
     db: Session = Depends(get_db),
 ):
+    # Go proto 灰度·流片（G6）：流面一处收口——stream.{container}/
+    # 后缀组/裸流/HLS 通配全部委派到本函数，只在此挂一次。命中 →
+    # Go 出流，未命中/回落 → 本地组装（下方全链逐字不变）。
+    _fwd = _maybe_go_proto_stream(request, user, db)
+    if _fwd is not None:
+        return _fwd
     # 播放链路耗时日志（[play-timing]）：定位"点播放→出画面"慢在哪。
     # 开关：PLAY_TIMING_LOG=0 关闭。只加日志，不改逻辑。
     from backend.emby_server.play_timing import new_timer

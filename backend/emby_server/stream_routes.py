@@ -35,6 +35,18 @@ from backend.emby_server.api import (
 logger = logging.getLogger(__name__)
 
 
+def _maybe_go_proto_stream_small(request, user, db):
+    """Go proto 灰度·流片拦截（迁移第 5 步灰度接线 G6）：字幕响应
+    小、短请求——判定与流面同一（会话黏性/用户分桶同侧），转发
+    走普通 forward_proto 不占 stream 专用池，见 go_proto 头注
+    流片条目。request 为 None（旧式直接调用）时恒不转发。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_stream_small(request, user, db)
+
+
 # ---- 播放流（容器后缀变体 / 原始文件）----
 
 @emby_router.get("/emby/Videos/{item_id}/stream.{container}")
@@ -101,7 +113,14 @@ def _subtitle_ordinal(item: em.MediaItem, stream) -> int:
     return 0
 
 
-def _serve_subtitle(item_id: str, sub_index: str, fmt: str, user, db) -> Response:
+def _serve_subtitle(item_id: str, sub_index: str, fmt: str, user, db,
+                    request: Request = None) -> Response:
+    # Go proto 灰度·流片（G6）：字幕两注册（带/不带 start_ticks）
+    # 的收口点，只在此挂一次。命中 → Go 组装，未命中/回落 → 本地
+    # 组装；request 缺省 None（旧式直接调用）时恒不转发。
+    _fwd = _maybe_go_proto_stream_small(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     # 字幕与播放同一门槛，避免非会员绕过付费墙拿到内容文本
     ensure_playback_allowed(db, user)
@@ -123,7 +142,8 @@ def video_subtitle(item_id: str, sub_index: str, fmt: str, request: Request,
                    media_source_id: str = "",
                    user: models.WebUser = Depends(get_play_user),
                    db: Session = Depends(get_db)):
-    return _serve_subtitle(item_id, sub_index, fmt, user, db)
+    return _serve_subtitle(item_id, sub_index, fmt, user, db,
+                           request=request)
 
 
 @emby_router.get("/emby/Videos/{item_id}/{media_source_id}/Subtitles/{sub_index}/{start_ticks}/Stream.{fmt}")
@@ -135,7 +155,8 @@ def video_subtitle_offset(item_id: str, sub_index: str, start_ticks: str, fmt: s
                           user: models.WebUser = Depends(get_play_user),
                           db: Session = Depends(get_db)):
     # 非直播场景忽略时间偏移，直接投递完整字幕
-    return _serve_subtitle(item_id, sub_index, fmt, user, db)
+    return _serve_subtitle(item_id, sub_index, fmt, user, db,
+                           request=request)
 
 
 # ---- stream.* 大小写兼容（必须放在文件最后，避免抢在更具体的路由之前匹配）----

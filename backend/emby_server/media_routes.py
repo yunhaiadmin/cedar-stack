@@ -72,6 +72,18 @@ def _maybe_go_proto_writes(request, user, db=None):
     return _go_proto.maybe_forward_writes(request, user, db)
 
 
+def _maybe_go_proto_stream(request, user, db=None):
+    """Go proto 灰度·流片拦截（迁移第 5 步灰度接线 G6）：判定口径
+    ——请求带 PlaySessionId 时按会话片黏性判定、无键按 user_id
+    分桶；Download 可能整文件大响应，转发走 stream 专用变体，
+    回落同只读片二态，见 go_proto 头注流片条目。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_stream(request, user, db)
+
+
 def _remember_local_image(db: Session, item: em.MediaItem, kind: str, path: str) -> None:
     """把本地化后的图片路径记到条目上（下一次取图直接命中本地）
 
@@ -94,6 +106,11 @@ def _remember_local_image(db: Session, item: em.MediaItem, kind: str, path: str)
 def download_item(item_id: str, request: Request,
                   user: models.WebUser = Depends(get_play_user),
                   db: Session = Depends(get_db)):
+    # Go proto 灰度·流片（G6）：Download 可能整文件大响应，走
+    # stream 专用转发变体；命中 → Go 出字节，未命中/回落 → 本地组装。
+    _fwd = _maybe_go_proto_stream(request, user, db)
+    if _fwd is not None:
+        return _fwd
     # r62：投递端点统一走 get_play_user（短期签名优先，回退 Emby token/JWT）；
     # 此前 get_emby_user 不认 uid/exp/sign，门户网页端的签名下载链接会被 401。
     item = _require_visible_item(db, user, item_id)
