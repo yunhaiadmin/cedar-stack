@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend import sub_accounts as sub_accounts_service
 from backend.api.user import get_current_user
 from backend.database import get_db
@@ -64,14 +64,26 @@ class SubAccountCreateRequest(BaseModel):
 
 @sub_accounts_router.get("/sub-accounts")
 def get_sub_accounts(current_user: models.WebUser = Depends(get_current_user),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db),
+                     request: Request = None):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return sub_accounts_service.management_payload(db, current_user)
 
 
 @sub_accounts_router.post("/sub-accounts", status_code=201)
 def create_sub_account(req: SubAccountCreateRequest,
                        current_user: models.WebUser = Depends(get_current_user),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db),
+                       request: Request = None):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     allowed, _ = check_rate_limit(
         f"sub_account_create:{current_user.id}", 10, 60)
     if not allowed:
@@ -103,7 +115,13 @@ def create_sub_account(req: SubAccountCreateRequest,
 @sub_accounts_router.delete("/sub-accounts/{sub_user_id}")
 def delete_sub_account(sub_user_id: int,
                        current_user: models.WebUser = Depends(get_current_user),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db),
+                       request: Request = None):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     try:
         child = sub_accounts_service.disable_sub_account(
             db, current_user, sub_user_id)

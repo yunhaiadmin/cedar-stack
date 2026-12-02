@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend import account_security as sec
-from backend import models
+from backend import go_biz, models
 from backend.api.emby_portal import get_current_user_jwt, mask_email
 from backend.database import get_db
 from backend.ratelimit import check_rate_limit
@@ -92,8 +92,14 @@ def _api_key_out(row: models.UserPlatformApiKey) -> dict:
 def security_overview(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """账号安全页一次拿全：TOTP 状态 / Passkey 列表与上限 / 平台 Key 列表与可创建标记。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     passkeys = sec.list_passkeys(db, current_user.id)
     keys = sec.list_platform_api_keys(db, current_user.id)
     return {
@@ -122,6 +128,11 @@ def totp_setup(
     db: Session = Depends(get_db),
 ):
     """生成待确认密钥，返回明文密钥 + otpauth URI（前端渲染二维码）。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "totp_setup")
     try:
         secret, uri = sec.start_totp_setup(db, current_user)
@@ -138,6 +149,11 @@ def totp_enable(
     db: Session = Depends(get_db),
 ):
     """输一次码确认启用。对不上不启用，防「扫了码但没保存成功」被锁在门外。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "totp_enable")
     if not sec.confirm_totp_setup(db, current_user.id, req.code):
         raise HTTPException(status_code=400, detail="验证码不正确或已过期，请重新输入")
@@ -152,6 +168,11 @@ def totp_disable(
     db: Session = Depends(get_db),
 ):
     """关闭 TOTP：必须验登录密码（恢复邮箱渠道为后续扩展，本期先走密码）。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "totp_disable", limit=5)
     if not verify_password(req.password, current_user.password_hash):
         raise HTTPException(status_code=403, detail="密码不正确，无法关闭动态验证码")
@@ -167,6 +188,11 @@ def passkey_register_options(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "passkey_options")
     if len(sec.list_passkeys(db, current_user.id)) >= sec.passkey_max_per_user(db):
         raise HTTPException(
@@ -185,6 +211,11 @@ def passkey_register_verify(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "passkey_verify")
     rp_id, origin = sec.rp_context(request)
     try:
@@ -204,6 +235,11 @@ def passkey_delete(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "passkey_delete")
     row = (
         db.query(models.UserPasskey)
@@ -230,6 +266,11 @@ def api_key_create(
     db: Session = Depends(get_db),
 ):
     """创建平台 Key：前置未满足（没绑 TOTP/Passkey）直接 403，明文只回这一次。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "apikey_create", limit=5)
     try:
         row, plaintext = sec.create_platform_api_key(db, current_user, req.name)
@@ -244,7 +285,13 @@ def api_key_create(
 def api_key_list(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     keys = sec.list_platform_api_keys(db, current_user.id)
     return {"items": [_api_key_out(r) for r in keys]}
 
@@ -256,6 +303,11 @@ def api_key_revoke(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "apikey_revoke")
     if not sec.revoke_platform_api_key(db, current_user.id, key_row_id):
         raise HTTPException(status_code=404, detail="API Key 不存在")
@@ -268,9 +320,15 @@ def api_key_revoke(
 def sessions_list(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """三类合并列表：网页登录（refresh 家族）＋媒体客户端设备＋弹幕 Token
     （平台 API Key）。上限 N 与计数随聚合逻辑一并下发。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return sec.list_active_sessions(db, current_user)
 
 
@@ -283,6 +341,11 @@ def session_lock(
     db: Session = Depends(get_db),
 ):
     """锁定开关：防淘汰标记。弹幕 Token 无锁定，400。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "session_lock")
     try:
         out = sec.set_session_lock(db, current_user, session_id, req.locked)
@@ -302,6 +365,11 @@ def session_rename(
     db: Session = Depends(get_db),
 ):
     """改名：网页会话改备注名、设备改设备名、Token 改 Key 名。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "session_rename")
     try:
         out = sec.rename_session(db, current_user, session_id, req.display_name)
@@ -321,6 +389,11 @@ def session_revoke(
 ):
     """删除＝立即吊销：网页会话吊销整个 refresh 家族、设备移除＋吊销令牌、
     Token 作废。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _rate_guard(request, current_user.id, "session_revoke")
     try:
         ok = sec.revoke_session(db, current_user, session_id)
@@ -356,8 +429,14 @@ def get_platform_key_user(
 def platform_me(
     request: Request,
     current_user: models.WebUser = Depends(get_platform_key_user),
+    db: Session = Depends(get_db),
 ):
     """账户信息只读（平台 Key 最小可用集）：证明 Key 链路通，字段对齐 /auth/me 的基础子集。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     key_row: models.UserPlatformApiKey = request.state.platform_api_key
     return {
         "id": current_user.id,

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import config_service, models, ratelimit
+from backend import config_service, go_biz, models, ratelimit
 from backend.api.admin_core import _audit, get_current_admin
 from backend.config_schema import ConfigValueError
 from backend.database import get_db
@@ -66,8 +66,14 @@ def _payload(db: Session) -> dict:
 def login_lockout_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取当前登录锁定设置（默认值已代入，与登录入口生效口径一致）。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return _payload(db)
 
 
@@ -80,6 +86,11 @@ def login_lockout_update_config(
 ):
     """保存登录锁定设置：端点层先收上下限，再整批走 schema 校验，
     任一非法值 400、整批不落库；写时失效，登录入口下次读取即生效。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     if not 1 <= request.account_max_failures <= MAX_FAILURES:
         raise HTTPException(
             status_code=400,

@@ -14,10 +14,10 @@
 ``admin_emby_router`` 上，还额外要求「自建 Emby 后端可用」——本端点读的是订阅与服
 的资源统计，后端停用时也必须能看，所以不走它。
 """
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import models, user_grants
+from backend import go_biz, models, user_grants
 from backend.api.admin_core import admin_router, get_current_admin
 from backend.database import get_db
 
@@ -27,8 +27,14 @@ def get_user_grants(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """某个用户的授权资源卡片（一个服一张）+ 顶部汇总"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     user = db.query(models.WebUser).filter(models.WebUser.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")

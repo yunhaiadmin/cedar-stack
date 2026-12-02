@@ -25,7 +25,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models, register_channel
+from backend import go_biz, models, register_channel
 from backend.usernames import find_users_by_username_ci, username_conflict
 from backend.integrations.store import read_value as _store_read_value
 from backend.integrations.store import switch_env_value as _switch_env_value
@@ -762,8 +762,14 @@ def refresh(req: RefreshRequest, db: Session = Depends(get_db)):
 def me(
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """当前登录用户信息（含派生的 VIP 状态）"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return _user_out(current_user, db)
 
 
@@ -784,6 +790,11 @@ def admin_handoff(
     （5 次/分钟/IP，复用现行 ratelimit）；成功签发写 AdminLog 审计，
     action 与链接入口的 ``admin_magic_login`` 区分来源。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     if not current_user.is_staff:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -815,6 +826,11 @@ def logout(request: Request,
     A-P1-1 修复：仅吊销 access 的 jti 时 refresh 仍可无限续签，登出形同虚设；
     此处同步 bump token_version，令该用户所有已签发的 refresh（及 access）立即失效。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     from backend.security import decode_token, revoke_jti
     token = None
     try:
@@ -1147,6 +1163,11 @@ def change_password_send_code(
     前端据此不渲染验证码字段、直接走当前密码改密，不锁死。
     限流沿用找回密码账号维度口径（3 次/小时）＋ IP 维度兜底。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     email = (current_user.email or "").strip()
     if not email:
         raise HTTPException(
@@ -1190,6 +1211,11 @@ def change_password(
     桶按 IP+用户），失败落安全日志。此前无限流、无记录，持被盗
     access 的人可不限速猜旧密码，猜中即改密完成持久接管。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     allowed, retry_after = check_rate_limit(
         f"change-password:{client_ip(request)}:{current_user.id}", 8, 60)
     if not allowed:
@@ -1290,6 +1316,11 @@ def change_email_send_code(
 ):
     """G-54 换邮箱发码：先验当前密码与新邮箱可用性，再向新邮箱发码
     （先证明新邮箱可达，换完找回链不断）。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _guard_change_email_password(request, db, current_user, req.current_password)
     new_email = _validate_new_recovery_email(db, current_user, req.new_email)
     allowed, _retry = check_rate_limit(
@@ -1318,6 +1349,11 @@ def change_email(
 ):
     """G-54 更换恢复邮箱：验当前密码 → 验新邮箱验证码（码与新邮箱
     绑定）→ 落新邮箱 → 向旧邮箱发一封变更通知。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     _guard_change_email_password(request, db, current_user, req.current_password)
     new_email = _validate_new_recovery_email(db, current_user, req.new_email)
     if not _verify_email_code(
@@ -1560,6 +1596,7 @@ def get_login_history(
     offset: int = 0,
     current_user: models.WebUser = Depends(get_current_user_jwt),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """本人登录记录（只读）：只查自己名下的登录与安全事件，分页倒序。
 
@@ -1567,6 +1604,11 @@ def get_login_history(
     不返回 detail（内部备注口径）等白名单外字段；查询条件写死
     user_id == 当前登录用户，不接受任何指定他人的参数。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     limit = min(max(limit, 1), 100)
     offset = max(offset, 0)
     q = db.query(models.LoginLog).filter(
