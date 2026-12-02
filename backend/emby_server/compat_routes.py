@@ -65,6 +65,30 @@ from backend.emby_server.api import (
 
 logger = logging.getLogger(__name__)
 
+
+def _maybe_go_proto_static(request, db=None):
+    """Go proto 灰度·静态片拦截（迁移第 5 步灰度接线 G2）：鉴权依赖
+    已跑完后，静态面 handler 在组装前问一句——命中灰度且 Go 健康
+    → 返回 Go 的响应；未命中/回落 → None 走本地现行组装。判定与
+    转发实现在 emby_server.go_proto（开关口径见该模块头注）。
+    request 为 None（旧式直接调用）时恒不转发。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_static(request, db)
+
+
+def _maybe_go_proto_reads(request, user, db=None):
+    """Go proto 灰度·只读片拦截（迁移第 5 步灰度接线 G2）：口径同
+    _maybe_go_proto_static，按 user_id 分桶，见 go_proto 头注。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_reads(request, user, db)
+
+
 # ==================== 进度上报的写库节流（v2.14.0）====================
 # 客户端每 10s 上报一次进度（暂停、卡顿的客户端也会照报），多路并发播放时每次都 commit
 # 会让 SQLite 写锁排队。策略：拖动（位置跳变）与暂停切换必须立刻落库，其余上报在
@@ -559,7 +583,11 @@ def stop_session(session_key: str, db: Session = Depends(get_db),
 
 @emby_router.get("/emby/LiveTV/Channels")
 @emby_router.get("/LiveTV/Channels")
-def livetv_channels():
+def livetv_channels(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"Items": [], "TotalRecordCount": 0, "StartIndex": 0}
 
 
@@ -593,7 +621,11 @@ def save_display_prefs_folder(pref_id: str, user: models.WebUser = Depends(get_e
 
 @emby_router.get("/emby/Localization/Culture")
 @emby_router.get("/Localization/Culture")
-def localization_cultures():
+def localization_cultures(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return [
         {"Name": "Chinese (Simplified)", "TwoLetterISOLanguageName": "zh", "ThreeLetterISOLanguageName": "chi"},
         {"Name": "English", "TwoLetterISOLanguageName": "en", "ThreeLetterISOLanguageName": "eng"},
@@ -602,31 +634,51 @@ def localization_cultures():
 
 @emby_router.get("/emby/Localization/countries")
 @emby_router.get("/Localization/countries")
-def localization_countries():
+def localization_countries(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return [{"Name": "China", "TwoLetterISOLanguageName": "cn", "ThreeLetterISOLanguageName": "CHN"}]
 
 
 @emby_router.get("/emby/Web/DefaultRoutingMap")
 @emby_router.get("/Web/DefaultRoutingMap")
-def default_routing_map():
+def default_routing_map(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"Routes": []}
 
 
 @emby_router.get("/emby/MediaBackup/Status")
 @emby_router.get("/MediaBackup/Status")
-def media_backup_status():
+def media_backup_status(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"Status": "Disabled"}
 
 
 @emby_router.get("/emby/swagger.json")
 @emby_router.get("/swagger.json")
-def swagger_json():
+def swagger_json(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"swagger": "2.0", "info": {"title": "Emby", "version": SERVER_VERSION}, "paths": {}}
 
 
 @emby_router.get("/emby/quickconnect/info")
 @emby_router.get("/quickconnect/info")
-def quickconnect_info():
+def quickconnect_info(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"Available": False, "State": "Unavailable"}
 
 
@@ -644,7 +696,13 @@ def quickconnect_info():
 
 @emby_router.get("/emby/Users/{user_id}/Policy")
 @emby_router.get("/Users/{user_id}/Policy")
-def get_user_policy(user_id: str, user: models.WebUser = Depends(get_emby_user)):
+def get_user_policy(user_id: str, user: models.WebUser = Depends(get_emby_user),
+                    request: Request = None):
+    # Go proto 灰度·静态片（G2，仅 GET；POST 属 writes 片不在本片）：
+    # 命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return _policy_dto(user)
 
 
@@ -749,6 +807,10 @@ def hide_from_resume(item_id: str, user_id: str,
 def similar_items(item_id: str, request: Request,
                   user: models.WebUser = Depends(get_emby_user),
                   db: Session = Depends(get_db)):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     genres = [g for g in (item.genres or "").split(",") if g]
     if not genres:
@@ -797,6 +859,10 @@ def similar_items(item_id: str, request: Request,
 def item_ancestors(item_id: str, request: Request,
                    user: models.WebUser = Depends(get_emby_user),
                    db: Session = Depends(get_db)):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     chain: list = []
     seen: set = set()
@@ -812,7 +878,12 @@ def item_ancestors(item_id: str, request: Request,
 
 @emby_router.get("/emby/Items/{item_id}/LocalTrailers")
 @emby_router.get("/Items/{item_id}/LocalTrailers")
-def local_trailers(item_id: str, user: models.WebUser = Depends(get_emby_user)):
+def local_trailers(item_id: str, user: models.WebUser = Depends(get_emby_user),
+                   request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     return _empty_items()
 
 
@@ -821,7 +892,12 @@ def local_trailers(item_id: str, user: models.WebUser = Depends(get_emby_user)):
 @emby_router.get("/emby/Users/{user_id}/Items/{item_id}/SpecialFeatures")
 @emby_router.get("/Users/{user_id}/Items/{item_id}/SpecialFeatures")
 def special_features(item_id: str, user_id: str = "",
-                     user: models.WebUser = Depends(get_emby_user)):
+                     user: models.WebUser = Depends(get_emby_user),
+                     request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     # 部分客户端只走带用户前缀的形态（与 Intros / PlaybackInfo 的双形态同理）：
     # 此前只有无前缀形态，带前缀请求直接 404（2026-10-22 晚实测 7 次）。
     return _empty_items()
@@ -831,13 +907,23 @@ def special_features(item_id: str, user_id: str = "",
 @emby_router.get("/Items/{item_id}/ThemeVideos")
 @emby_router.get("/emby/Items/{item_id}/ThemeSongs")
 @emby_router.get("/Items/{item_id}/ThemeSongs")
-def theme_items(item_id: str, user: models.WebUser = Depends(get_emby_user)):
+def theme_items(item_id: str, user: models.WebUser = Depends(get_emby_user),
+                request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     return _empty_items()
 
 
 @emby_router.get("/emby/Items/{item_id}/ThemeMedia")
 @emby_router.get("/Items/{item_id}/ThemeMedia")
-def theme_media(item_id: str, user: models.WebUser = Depends(get_emby_user)):
+def theme_media(item_id: str, user: models.WebUser = Depends(get_emby_user),
+                request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     return {
         "ThemeVideosResult": _empty_items(),
         "ThemeSongsResult": _empty_items(),
@@ -850,13 +936,23 @@ def theme_media(item_id: str, user: models.WebUser = Depends(get_emby_user)):
 @emby_router.get("/emby/Users/{user_id}/Items/{item_id}/Intros")
 @emby_router.get("/Users/{user_id}/Items/{item_id}/Intros")
 def item_intros(item_id: str, user_id: str = "",
-                user: models.WebUser = Depends(get_emby_user)):
+                user: models.WebUser = Depends(get_emby_user),
+                request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     return _empty_items()
 
 
 @emby_router.get("/emby/Items/{item_id}/CriticReviews")
 @emby_router.get("/Items/{item_id}/CriticReviews")
-def critic_reviews(item_id: str, user: models.WebUser = Depends(get_emby_user)):
+def critic_reviews(item_id: str, user: models.WebUser = Depends(get_emby_user),
+                   request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     return []
 
 
@@ -907,13 +1003,23 @@ def _menu_names(db: Session, kind: str, column) -> list[str]:
 
 @emby_router.get("/emby/Genres")
 @emby_router.get("/Genres")
-def genres_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def genres_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db),
+                request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _named_items("Genre", _menu_names(db, facets.KIND_GENRE, em.MediaItem.genres))
 
 
 @emby_router.get("/emby/Genres/{name}")
 @emby_router.get("/Genres/{name}")
-def genre_by_name(name: str, user: models.WebUser = Depends(get_emby_user)):
+def genre_by_name(name: str, user: models.WebUser = Depends(get_emby_user),
+                  request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     item_id = _guid_of("Genre", name)
     return {"Name": name, "ServerId": SERVER_ID, "Id": item_id, "Type": "Genre",
             "MediaType": "Unknown",
@@ -925,7 +1031,12 @@ def genre_by_name(name: str, user: models.WebUser = Depends(get_emby_user)):
 
 @emby_router.get("/emby/Studios")
 @emby_router.get("/Studios")
-def studios_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def studios_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db),
+                 request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _named_items("Studio", _menu_names(db, facets.KIND_STUDIO, em.MediaItem.studios))
 
 
@@ -939,20 +1050,35 @@ def studios_list(user: models.WebUser = Depends(get_emby_user), db: Session = De
 
 @emby_router.get("/emby/Years")
 @emby_router.get("/Years")
-def years_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def years_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db),
+               request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _named_items("Year", [str(y) for y in _filters_payload(db)["Years"]])
 
 
 @emby_router.get("/emby/Tags")
 @emby_router.get("/Tags")
-def tags_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def tags_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db),
+              request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _named_items("Tag", _filters_payload(db)["Tags"])
 
 
 @emby_router.get("/emby/OfficialRatings")
 @emby_router.get("/OfficialRatings")
 def official_ratings_list(user: models.WebUser = Depends(get_emby_user),
-                          db: Session = Depends(get_db)):
+                          db: Session = Depends(get_db),
+                          request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _named_items("OfficialRating", _filters_payload(db)["OfficialRatings"])
 
 
@@ -972,6 +1098,10 @@ def persons_list(request: Request, user: models.WebUser = Depends(get_emby_user)
     # 全站其余协议端点走 qint 畸形回 default，口径统一）。声明为 str 由 FastAPI 原样
     # 绑定、再经 qint/qstart 宽容解析；保留 Limit/StartIndex kwargs 兼容旧的直接调用
     #（tests/test_metadata_cast.py），任何行为都不放宽。
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     start = qstart({"StartIndex": StartIndex})
     limit = qint({"Limit": Limit}, "Limit", 5000, lo=0, hi=5000)
     base = (
@@ -1005,14 +1135,24 @@ def persons_list(request: Request, user: models.WebUser = Depends(get_emby_user)
 @emby_router.get("/emby/Library/MediaFolders")
 @emby_router.get("/Library/MediaFolders")
 def library_media_folders(user: models.WebUser = Depends(get_emby_user),
-                          db: Session = Depends(get_db)):
+                          db: Session = Depends(get_db),
+                          request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return user_views("me", user, db)
 
 
 @emby_router.get("/emby/UserViews")
 @emby_router.get("/UserViews")
 def user_views_alias(user: models.WebUser = Depends(get_emby_user),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db),
+                     request: Request = None):
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return user_views("me", user, db)
 
 
@@ -1020,7 +1160,12 @@ def user_views_alias(user: models.WebUser = Depends(get_emby_user),
 
 @emby_router.get("/emby/System/Endpoint")
 @emby_router.get("/System/Endpoint")
-def system_endpoint(user: models.WebUser = Depends(get_emby_user)):
+def system_endpoint(user: models.WebUser = Depends(get_emby_user),
+                    request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"IsLocal": True, "IsInNetwork": True}
 
 
@@ -1037,25 +1182,45 @@ def sessions_logout(request: Request, user: models.WebUser = Depends(get_emby_us
 
 @emby_router.get("/emby/Localization/ParentalRatings")
 @emby_router.get("/Localization/ParentalRatings")
-def parental_ratings(user: models.WebUser = Depends(get_emby_user)):
+def parental_ratings(user: models.WebUser = Depends(get_emby_user),
+                     request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return []
 
 
 @emby_router.get("/emby/Plugins")
 @emby_router.get("/Plugins")
-def plugins(user: models.WebUser = Depends(get_emby_user)):
+def plugins(user: models.WebUser = Depends(get_emby_user),
+            request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return []
 
 
 @emby_router.get("/emby/ScheduledTasks")
 @emby_router.get("/ScheduledTasks")
-def scheduled_tasks(user: models.WebUser = Depends(get_emby_user)):
+def scheduled_tasks(user: models.WebUser = Depends(get_emby_user),
+                    request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return []
 
 
 @emby_router.get("/emby/Activity/Log/Entries")
 @emby_router.get("/Activity/Log/Entries")
-def activity_log(user: models.WebUser = Depends(get_emby_user)):
+def activity_log(user: models.WebUser = Depends(get_emby_user),
+                 request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return _empty_items()
 
 
@@ -1114,7 +1279,12 @@ _EMPTY_DANMU_XML = '<?xml version="1.0" encoding="utf-8"?><i></i>'
 @emby_router.get("/api/danmu/{item_id}")
 @emby_router.get("/emby/api/danmu/{item_id}/raw")
 @emby_router.get("/api/danmu/{item_id}/raw")
-def danmu_empty(item_id: str, user: models.WebUser = Depends(get_emby_user)):
+def danmu_empty(item_id: str, user: models.WebUser = Depends(get_emby_user),
+                request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return Response(content=_EMPTY_DANMU_XML,
                     media_type="text/xml; charset=utf-8")
 
@@ -1133,7 +1303,12 @@ _LOGO_FALLBACK_PNG_B64 = (
 
 @emby_router.get("/emby/Branding/Logo")
 @emby_router.get("/Branding/Logo")
-def branding_logo(user: models.WebUser = Depends(get_emby_user)):
+def branding_logo(user: models.WebUser = Depends(get_emby_user),
+                  request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     import base64
     from pathlib import Path
 

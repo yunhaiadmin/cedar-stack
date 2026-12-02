@@ -2085,6 +2085,10 @@ def _now_playing_dto(session: em.PlaybackSession, item: em.MediaItem, user) -> d
 @emby_router.get("/System/Info")
 @emby_router.get("/System/Info/Public")
 def system_info(request: Request, db: Session = Depends(get_db)):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request, db)
+    if _fwd is not None:
+        return _fwd
     # 服务器显示名走唯一解析口径（配置键 > env > 默认），管理端可改；
     # 解析器内部已吞异常回落，公开端点不会因读名失败。
     from backend import servers as server_registry
@@ -2114,33 +2118,53 @@ def system_info(request: Request, db: Session = Depends(get_db)):
 @emby_router.get("/emby/System/Ping")
 @emby_router.get("/emby/system/ping")
 @emby_router.get("/System/Ping")
-def system_ping():
+def system_ping(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return PlainTextResponse("Emby Server")
 
 
 # 三方客户端（SenPlayer 等）启动时会请求，用于服务器发现；返回空列表即可
 @emby_router.get("/emby/System/Ext/ServerDomains")
 @emby_router.get("/System/Ext/ServerDomains")
-def system_ext_server_domains():
+def system_ext_server_domains(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return []
 
 
 @emby_router.post("/emby/System/Ping")
 @emby_router.post("/emby/system/ping")
 @emby_router.post("/System/Ping")
-def system_ping_post():
+def system_ping_post(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return PlainTextResponse("Emby Server")
 
 
 @emby_router.get("/emby/Branding/Configuration")
 @emby_router.get("/emby/branding/config")
 @emby_router.get("/Branding/Configuration")
-def branding_config():
+def branding_config(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"LoginDisclaimer": "", "CustomCss": "", "SplashscreenEnabled": False}
 
 
 @emby_router.get("/emby")
-def emby_root():
+def emby_root(request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return {"ProductName": "Emby Server", "Version": SERVER_VERSION, "Id": SERVER_ID}
 
 
@@ -2562,24 +2586,38 @@ def _policy_dto(user: models.WebUser) -> dict:
 
 @emby_router.get("/emby/Users/Public")
 @emby_router.get("/Users/Public")
-def users_public():
+def users_public(request: Request = None):
     """客户端登录页的用户列表
 
     按 Jellyfin 默认隐私策略返回空数组：本服务账号即门户账号，未认证地枚举用户列表
     会泄露全站账号。返回空列表（而非 404）让客户端走“手动输入用户名”分支。
     """
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request)
+    if _fwd is not None:
+        return _fwd
     return []
 
 
 @emby_router.get("/emby/Users/Me")
 @emby_router.get("/Users/Me")
-def users_me(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def users_me(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db),
+             request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request, db)
+    if _fwd is not None:
+        return _fwd
     return _user_dto(user, db)
 
 
 @emby_router.get("/emby/Users")
 @emby_router.get("/Users")
-def users_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db)):
+def users_list(user: models.WebUser = Depends(get_emby_user), db: Session = Depends(get_db),
+               request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request, db)
+    if _fwd is not None:
+        return _fwd
     if not user.is_staff:
         raise HTTPException(status_code=403, detail="Forbidden")
     rows = db.query(models.WebUser).filter(models.WebUser.is_active == True).all()  # noqa: E712
@@ -2624,7 +2662,11 @@ def _user_dto(user: models.WebUser, db: Session) -> dict:
 @emby_router.get("/emby/Users/{user_id}")
 @emby_router.get("/Users/{user_id}")
 def get_user(user_id: str, user: models.WebUser = Depends(get_emby_user),
-                   db: Session = Depends(get_db)):
+                   db: Session = Depends(get_db), request: Request = None):
+    # Go proto 灰度·静态片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_static(request, db)
+    if _fwd is not None:
+        return _fwd
     if user_id not in (str(user.id), "me", user.emby_username or "", user.username):
         raise HTTPException(status_code=403, detail="Forbidden")
     return _user_dto(user, db)
@@ -2725,6 +2767,29 @@ def _maybe_go_readapi(request, user, db, endpoint):
     from backend.emby_server import go_readapi as _go_readapi
 
     return _go_readapi.maybe_forward(request, user, db, endpoint=endpoint)
+
+
+def _maybe_go_proto_static(request, db=None):
+    """Go proto 灰度·静态片拦截（迁移第 5 步灰度接线 G2）：鉴权依赖
+    已跑完后，静态面 handler 在组装前问一句——命中灰度且 Go 健康
+    → 返回 Go 的响应；未命中/回落 → None 走本地现行组装。判定与
+    转发实现在 emby_server.go_proto（开关口径见该模块头注）。
+    request 为 None（旧式直接调用）时恒不转发。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_static(request, db)
+
+
+def _maybe_go_proto_reads(request, user, db):
+    """Go proto 灰度·只读片拦截（迁移第 5 步灰度接线 G2）：口径同
+    _maybe_go_proto_static，按 user_id 分桶，见 go_proto 头注。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_reads(request, user, db)
 
 
 @emby_router.get("/emby/Users/{user_id}/Views")
@@ -3018,6 +3083,10 @@ def get_suggestions(user_id: str,
                     user: models.WebUser = Depends(get_emby_user),
                     db: Session = Depends(get_db)):
     """Homepage suggestions: latest additions plus site-wide popular items."""
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     limit = int(request.query_params.get("Limit") or 20)
     limit = max(1, min(limit, 50))
     allowed = _library_scope(db, user)
@@ -5037,12 +5106,17 @@ def get_episodes(item_id: str, request: Request,
 @emby_router.get("/Shows/{item_id}/MissingEpisodes")
 def get_missing_episodes(item_id: str,
                          user: models.WebUser = Depends(get_emby_user),
-                         db: Session = Depends(get_db)):
+                         db: Session = Depends(get_db),
+                         request: Request = None):
     """缺失集数（StrmAssistant 对标）：本地集 vs TMDB 预期集。
 
     轻量通用能力：纯计算，只读磁盘缓存，零网络请求、无后台任务，默认生效。
     优先用用户选定的剧集组（有缓存时），否则用 TMDB TV 详情（有缓存时）。
     """
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     if item.item_type != "series":
         raise HTTPException(status_code=400, detail="Not a series")
@@ -9104,6 +9178,10 @@ def get_media_segments(
     枚举（Intro/Recap/Outro/Preview/Commercial）；支持
     includeSegmentTypes 按类型过滤。可见性与详情接口同口径。
     """
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import media_segments as _segments_mod
 
     item = _require_visible_item(db, user, item_id)
@@ -9134,8 +9212,13 @@ def get_intro_markers(
     item_id: str,
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """旧路径形状的读口：全部片段行（含 suppressed），登录且条目可见即可。"""
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import media_segments as _segments_mod
 
     item = _require_visible_item(db, user, item_id)
