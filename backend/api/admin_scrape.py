@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models as base_models
+from backend import go_biz, models as base_models
 from backend.database import SessionLocal, get_db
 from backend.emby_server import models as em
 from backend.emby_server import mounts as mount_lib
@@ -84,12 +84,18 @@ class TmdbTestRequest(BaseModel):
 def get_tmdb_keys(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """当前 TMDB Key 状态与限速（只返回掩码与数量，不返回原文）
 
     顺带给出**实际在打**的请求速率：配置里的 ENRICH_TMDB_PER_SEC 只是上限，
     撞 429 会自适应减半、连续成功后再慢慢加回来（见 tmdb._RequestLimiter）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     meta = tmdb_client.stats()
     cfg = tmdb_settings(db)
     return {
@@ -119,8 +125,14 @@ def save_tmdb_keys(
     req: TmdbKeysSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存 TMDB API Keys：SystemConfig 落库后立即热生效，无需重启"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     keys = _split_keys(req.keys)
     store.write_values(
         db,
@@ -156,12 +168,18 @@ def test_tmdb_keys(
     req: TmdbTestRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """一键测试全部密钥：逐个 key 调 TMDB，只返回序号 / 掩码 / 有效性
 
     测的是**当前生效的池**（除非传了 ``keys``）。测出 401 / 429 的 key 直接
     放进冷却：测都过不了的 key 没必要继续拿去打真实请求。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     candidates = _split_keys(req.keys) or list(tmdb_client.api_keys)
     testing_pool = not req.keys
     results = []
@@ -241,12 +259,18 @@ def add_tmdb_key(
     req: TmdbKeyAddRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """逐把增：往密钥池里追加一把（去重，不覆盖已有）
 
     环境变量里有 key 时（``TMDB_API_KEYS``）写入仍然成功，但**不会生效**——
     返回里的 ``effective=false`` 就是给界面提示用的，与密钥来源优先级一致。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     key = req.key.strip()
     if not key:
         raise HTTPException(status_code=400, detail="密钥不能为空")
@@ -272,8 +296,14 @@ def delete_tmdb_key(
     index: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """逐把删：按**序号**（从 1 开始，与界面展示一致）删掉一把"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     # F-P1-9：行锁后读，防并发增删互相覆盖
     keys = _locked_db_keys(db)
     if index < 1 or index > len(keys):
@@ -295,8 +325,14 @@ def delete_tmdb_key(
 def reset_tmdb_key_cooldown(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """清除全部密钥的冷却（换完 key / 网络恢复后手动重来一次）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     cleared = tmdb_client.clear_cooldowns()
     return {"success": True, "cleared": cleared, "pool": tmdb_client.key_pool(db)}
 
@@ -311,11 +347,17 @@ def save_tmdb_mirror(
     req: TmdbMirrorRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存 TMDB 镜像地址（API 与图片分开；保存即热生效）
 
     空值 = 回到官方地址；写进 SystemConfig，跨进程靠短 TTL 兜底。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         api = validate_base(req.api_base, "API 镜像地址")
         image = validate_base(req.image_base, "图片 CDN 镜像地址")
@@ -344,8 +386,14 @@ def save_tmdb_mirror(
 def get_tmdb_mirror(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """当前生效的镜像地址 + 官方默认值（界面上的“恢复默认”要比对得出差异）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     cfg = tmdb_settings(db, refresh=True)
     return {
         "api_base": cfg["api_base"],
@@ -368,6 +416,7 @@ class TmdbLanguageSaveRequest(BaseModel):
 def get_tmdb_language(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """TMDB 首选语言：当前生效值 + 可选列表。
 
@@ -376,6 +425,11 @@ def get_tmdb_language(
     refresh=True 直查 DB（绕过 30s 进程缓存 + 60s store TTL）：管理后台
     刚保存后立刻 GET 必须看到新值，不能等 TTL 过期。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {
         "language": preferred_language(db, refresh=True),
         "options": list(TMDB_LANGUAGE_OPTIONS),
@@ -389,8 +443,14 @@ def save_tmdb_language(
     req: TmdbLanguageSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存 TMDB 首选语言（写进 SystemConfig，保存即热生效，无需重启）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lang = (req.language or "").strip()
     if lang not in TMDB_LANGUAGE_OPTIONS:
         raise HTTPException(
@@ -425,8 +485,14 @@ class TmdbPosterLanguageSaveRequest(BaseModel):
 def get_tmdb_poster_language(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """TMDB 海报语言偏好：当前值 + 可选列表（对标 StrmAssistant #10 原语言海报）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {
         "language": poster_language(db),
         "options": list(TMDB_POSTER_LANGUAGE_OPTIONS),
@@ -439,8 +505,14 @@ def save_tmdb_poster_language(
     req: TmdbPosterLanguageSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存 TMDB 海报语言偏好（写进 SystemConfig，保存即生效，无需重启）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lang = (req.language or "").strip()
     if lang not in TMDB_POSTER_LANGUAGE_OPTIONS:
         raise HTTPException(
@@ -468,12 +540,18 @@ class TmdbKeyCooldownsSaveRequest(BaseModel):
 def get_tmdb_key_cooldowns(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """TMDB 密钥冷却时长：当前生效值 + 默认值 + 环境变量覆盖标记。
 
     配置瘦身第 3c 批：429 限流冷却与 401 失效冷却此前无后台写入口。
     TMDB_KEY_COOLDOWN_SEC / TMDB_KEY_INVALID_COOLDOWN_SEC 环境变量优先。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     cfg = tmdb_settings(db, refresh=True)
     return {
         "cooldown_sec": cfg["cooldown_sec"],
@@ -494,8 +572,14 @@ def save_tmdb_key_cooldowns(
     req: TmdbKeyCooldownsSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存 TMDB 密钥冷却时长（写 SystemConfig，保存即热生效，无需重启）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         cd = float(req.cooldown_sec)
         icd = float(req.invalid_cooldown_sec)
@@ -623,8 +707,14 @@ def _meta_sources_view(db: Session, snapshot=None) -> dict:
 def get_meta_sources(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """多源配置 + 逐源运行时状态（密钥只给掩码）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return _meta_sources_view(db)
 
 
@@ -633,8 +723,14 @@ def save_meta_sources(
     req: MetaSourcesSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存总开关 / 中文优先 / TMDB-miss 兜底开关 / 顺序 / 逐源开关 / 逐源限速（**不动密钥池**）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server.metasources import config as ms_config
     from backend.emby_server.metasources import sources as ms_sources
 
@@ -666,8 +762,14 @@ def add_meta_source_key(
     req: MetaSourceKeyAddRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """逐源逐把增：追加一把密钥（去重，不覆盖已有）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server.metasources import config as ms_config
     from backend.emby_server.metasources import sources as ms_sources
 
@@ -699,8 +801,14 @@ def delete_meta_source_key(
     index: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """逐源逐把删：按**序号**（从 1 开始，与界面展示一致）删一把"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server.metasources import config as ms_config
     from backend.emby_server.metasources import sources as ms_sources
 
@@ -734,8 +842,14 @@ def reset_meta_source_cooldown(
     source_id: str,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """清除某个源全部密钥的冷却（换完密钥 / 网络恢复后手动重来一次）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server.metasources import config as ms_config
     from backend.emby_server.metasources import keypool as ms_keypool
     from backend.emby_server.metasources import sources as ms_sources
@@ -760,12 +874,18 @@ def probe_meta_sources(
     req: MetaSourceProbeRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """试采集：用一个片名跑一遍，**不改任何数据**，返回逐源命中与合并后的字段
 
     这是配置页最有用的一把尺子：开一个源之前先看它到底能不能搜到这部片。
     ``source`` 指定时只问那一个源（用来单独排查“是不是这个站在抽风”）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server.metasources import config as ms_config
     from backend.emby_server.metasources import engine as ms_engine
     from backend.emby_server.metasources import sources as ms_sources
@@ -807,12 +927,18 @@ def test_meta_source_keys(
     req: MetaSourceProbeRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """一键测试某个源的密钥：逐把试一遍，测不通的直接进冷却
 
     与 TMDB 那套同一口径：测都过不了的密钥没必要继续拿去打真实请求。
     测不出来（非密钥类失败，如网络）**不进冷却**——那不是密钥的锅。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server.metasources import config as ms_config
     from backend.emby_server.metasources import keypool as ms_keypool
     from backend.emby_server.metasources import sources as ms_sources
@@ -918,8 +1044,14 @@ def rescrape_library(
     req: LibraryRescrapeRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """库级手动刮削：触发一次该库扫描，policy 只覆盖本轮快照，不改库配置"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lib = db.query(em.Library).filter(em.Library.id == library_id).first()
     if not lib:
         raise HTTPException(status_code=404, detail="媒体库不存在")
@@ -973,8 +1105,14 @@ class ChaseNewSaveRequest(BaseModel):
 def get_chase_new(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """追新当前配置（开关 / 间隔 / 监听库 / 上次检查）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     result = {"success": True, **change_watcher.get_config(db)}
 
     try:
@@ -1052,8 +1190,14 @@ def save_chase_new(
     req: ChaseNewSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存追新配置：立即生效，无需重启"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     enabled = req.enabled
     if enabled is None:
         enabled = change_watcher.get_config(db)["enabled"]
@@ -1066,8 +1210,14 @@ def save_chase_new(
 def get_auto_scan(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """定时扫描当前配置（开关 / 时间 / 上次执行日期）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {"success": True, **auto_scan.get_config(db)}
 
 
@@ -1075,11 +1225,17 @@ def get_auto_scan(
 def get_enrich_none_stats(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """none 存量只读计数（链路规划 Step 4）：done + metadata_source='none' +
     无 tmdb_id 的条目，按 item_type 分组；reschedulable_now 是当前周期下
     janitor 下一轮可自动捞回的条数（剧/电影 + 超期口径）。只读，不改库。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     return {"success": True, **enrich_worker.none_stock_stats(db)}
 
@@ -1088,11 +1244,17 @@ def get_enrich_none_stats(
 def get_enrich_field_stats(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """字段级缺失率只读统计（链路规划 Step 5）：已刮完条目（done + 实际刮到过
     数据）的标题/年份/海报/简介/类型/演员缺失数与缺失率 + 开关状态 + 进程内
     计数。只读，不改库。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     return {"success": True, **enrich_worker.field_missing_stats(db)}
 
@@ -1100,8 +1262,14 @@ def get_enrich_field_stats(
 @admin_emby_router.get("/scrape/enrich-progress")
 def get_enrich_progress(
     staff: base_models.WebUser = Depends(require_staff),
+    request: Request = None, db: Session = Depends(get_db),
 ):
     """补全 worker 进度：enrich 待处理/进行中/成功/失败/重试中 + probe 队列 + 线程数"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     return {"success": True, **enrich_worker.get_progress()}
 
@@ -1117,12 +1285,18 @@ class EnrichEpisodeNightSaveRequest(BaseModel):
 def get_enrich_episode_night(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单集夜间刮削配置：当前生效值 + 默认值。
 
     from_env 为真时环境变量覆盖了后台配置（改这里不生效）。
     时间为服务器本地时间，窗口支持跨午夜（如 22:00-06:00）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     cfg = enrich_worker.get_episode_night_config(db)
     return {
@@ -1143,8 +1317,14 @@ def save_enrich_episode_night(
     req: EnrichEpisodeNightSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存单集夜间刮削配置（写 SystemConfig，60 秒内热生效，无需重启）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     enabled = req.enabled
     if enabled is None:
@@ -1166,12 +1346,18 @@ class EnrichEpisodeFieldsSaveRequest(BaseModel):
 def get_enrich_episode_fields(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单集分项开关：当前生效值 + 默认值。
 
     from_env 为真时环境变量覆盖了后台配置（改这里不生效）。
     三项默认全开 = 与现状行为完全一致。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     cfg = enrich_worker.get_episode_field_config(db)
     return {
@@ -1190,8 +1376,14 @@ def save_enrich_episode_fields(
     req: EnrichEpisodeFieldsSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存单集分项开关（写 SystemConfig，60 秒内热生效，无需重启）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     cfg = enrich_worker.save_episode_field_config(
         db, req.title, req.overview, req.still)
@@ -1208,6 +1400,7 @@ class EnrichTuningSaveRequest(BaseModel):
 def get_enrich_tuning(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """刮削性能参数：当前生效值 + 默认值 + 中文说明 + env 接管状态。
 
@@ -1215,6 +1408,11 @@ def get_enrich_tuning(
     其余保存后 60 秒内热生效。
     episode_quota：单集认领配额制状态（链路规划 Step 3，只读：当天已用配额等）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend import database as dbmod
     from backend.emby_server import enrich_worker
     cfg = enrich_worker.get_enrich_tuning_config(db)
@@ -1228,12 +1426,18 @@ def save_enrich_tuning(
     req: EnrichTuningSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存刮削性能参数（写 SystemConfig，60 秒内热生效）。
 
     Batch 2：线程数/每批认领条数/DB 池大小为环境变量专供，本接口不再接受写入
     （请求体里带了也直接忽略）；其余参数写 SystemConfig。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend import database as dbmod
     from backend.emby_server import enrich_worker
     allowed = set(enrich_worker.get_enrich_tuning_config(db)["defaults"].keys())
@@ -1261,6 +1465,11 @@ def reset_probe_queue(
     db: Session = Depends(get_db),
 ):
     """重置卡住 / 失败的探测条目（放回 pending），调度器立即接着做"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import probe_worker
     try:
         out = probe_worker.reset(db, req.scope)
@@ -1280,8 +1489,14 @@ def reset_probe_queue(
 def pause_probe_worker(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """暂停后台探测（跨进程生效；按需入队照常记录，恢复后先处理）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import probe_worker
     return {"success": True, "paused": probe_worker.set_paused(db, True)}
 
@@ -1290,8 +1505,14 @@ def pause_probe_worker(
 def resume_probe_worker(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """恢复后台探测"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import probe_worker
     return {"success": True, "paused": probe_worker.set_paused(db, False)}
 
@@ -1301,8 +1522,14 @@ def save_auto_scan(
     req: AutoScanSaveRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存定时扫描配置：立即生效，无需重启；时间格式非法返回 400"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         enabled = req.enabled
         if enabled is None:
@@ -1321,11 +1548,17 @@ def search_items_for_bind(
     year: int | None = None,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """按剧名关键字（+可选年份）搜索条目，供「手动绑定 TMDB」选择条目用。
 
     只搜顶层条目（movie/series），不返回单集/季。最多返回 20 条。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     keyword = (q or "").strip()
     if not keyword:
         raise HTTPException(status_code=400, detail="请填写搜索关键字")
@@ -1361,6 +1594,7 @@ def list_unidentified_items(
     page_size: int = Query(20, ge=1, le=100),
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """按库「未识别工作台」：列出该库还没识别上的顶层条目（分页）。
 
@@ -1369,6 +1603,11 @@ def list_unidentified_items(
     逐条识别走现成链路：/scrape/tmdb/search 搜候选 → /scrape/items/{id}/bind-tmdb
     绑定；绑定成功后条目有了 tmdb_id，自然从本列表消失。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lib = db.query(em.Library).filter(em.Library.id == library_id).first()
     if lib is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
@@ -1494,12 +1733,18 @@ def preview_tmdb_id(
     tmdb_id: str,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """输入 TMDB ID 时实时预览：管理员要先看清「这到底是哪部片」再决定绑不绑。
 
     预览只读，不写库。返回的 title/year 会显示在确认框里，避免手滑绑错。
     接受两种输入：纯数字的 TMDB ID，或 tt 开头的 IMDb ID（走 TMDB find 接口换算）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = db.query(em.MediaItem).filter(em.MediaItem.id == item_id).first()
     if item is None:
         raise HTTPException(status_code=404, detail="条目不存在")
@@ -1545,6 +1790,7 @@ def bind_tmdb_id(
     req: TmdbBindRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """手动指定 TMDB ID（或解绑）。
 
@@ -1556,6 +1802,11 @@ def bind_tmdb_id(
     mode=all（全量刷新）：先把 TMDB 来源的字段清空（保留片名 name——那是管理员
     可能手改过的，不碰），再按新 ID 把简介/评分/类型/别名/图片全部重写一遍。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = db.query(em.MediaItem).filter(em.MediaItem.id == item_id).first()
     if item is None:
         raise HTTPException(status_code=404, detail="条目不存在")
@@ -1705,8 +1956,14 @@ def get_item_lock_status(
     item_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """条目详情（含 metadata_locked，供管理端展示锁定状态）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {"success": True, "item": _item_lock_view(_lock_item_or_404(db, item_id))}
 
 
@@ -1715,11 +1972,17 @@ def lock_item_metadata(
     item_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """锁定条目元数据（Emby 式）：自动补全（enrich 抢单）不再碰它，
     防止自动刷新覆盖管理员手动整理/手动识别的成果。
     手动操作（手动绑定 bind-tmdb、手动重刮 rescrape）不受锁定影响——手动永远优先于锁定。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = _lock_item_or_404(db, item_id)
     item.metadata_locked = True
     db.commit()
@@ -1731,8 +1994,14 @@ def unlock_item_metadata(
     item_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """解锁条目元数据：恢复自动补全资格。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = _lock_item_or_404(db, item_id)
     item.metadata_locked = False
     db.commit()
@@ -1759,6 +2028,7 @@ def search_tmdb_candidates(
     kind: str = "series",
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Emby 式手动识别：搜剧名 → 返回 TMDB 候选列表 → 管理员点一下绑定。
 
@@ -1767,6 +2037,11 @@ def search_tmdb_candidates(
     year 可选：给了就只留年份一致的候选（重名翻拍/同名剧就靠它区分）。
     失败一律返回空列表，不 500——TMDB 抖动或没配 key 都不该把搜索框打成报错。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     keyword = (q or "").strip()
     search_kind = "movie" if kind == "movie" else "series"
     try:
@@ -1788,8 +2063,14 @@ def search_tmdb_candidates(
 def get_douban_config(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取豆瓣配置：总开关（默认关）+ 限速（秒/次）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import douban as _dbn
     return {
         "enabled": _dbn.enabled(db),
@@ -1807,11 +2088,17 @@ def save_douban_config(
     body: _DoubanConfigBody,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存豆瓣配置（保存即热生效）。
 
     总开关落库（DB 行 > 代码缺省 "1"）。缺省保持开，与 #1163 对齐的生产现值一致。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import douban as _dbn
     from backend.integrations import store
     iv = max(0.0, float(body.min_interval or 0))
@@ -1839,8 +2126,14 @@ def save_douban_config(
 def get_altmeta_rates(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取备用链路限速：豆瓣备用 / Bangumi 兜底的最小间隔秒数（0=不限速）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import altmeta as _am
     return {
         "douban_rate": _am.min_interval(db),
@@ -1858,8 +2151,14 @@ def save_altmeta_rates(
     body: _AltmetaRatesBody,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存备用链路限速（保存即热生效）；0=不限速，上限 60 秒"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import altmeta as _am
     from backend.integrations import store
     iv_d = max(0.0, min(60.0, float(body.douban_rate or 0)))
@@ -1889,8 +2188,14 @@ class _DoubanBanDowngradeBody(BaseModel):
 def get_douban_ban_downgrade(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取豆瓣封禁降级开关 + 当前封禁状态（只读，秒级新鲜）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     return {"success": True, **enrich_worker.get_douban_ban_downgrade_config(db)}
 
@@ -1900,12 +2205,18 @@ def save_douban_ban_downgrade(
     body: _DoubanBanDowngradeBody,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """A-024：该开关已改走环境变量，面板不可写（410 Gone）。
 
     开关现由 env ENRICH_DOUBAN_BAN_DOWNGRADE 接管，GET 端点仍可读当前
     生效值；PUT 不再谎称保存，显式拒绝，调用方应改走环境变量。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     raise HTTPException(
         status_code=410,
         detail="该开关已改走环境变量 ENRICH_DOUBAN_BAN_DOWNGRADE，面板不可写")
@@ -1921,8 +2232,14 @@ class _UnifiedFallbackBody(BaseModel):
 def get_unified_fallback(
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取兜底链路统一开关（只读，秒级新鲜）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     return {"success": True, **enrich_worker.get_unified_fallback_config(db)}
 
@@ -1932,12 +2249,18 @@ def save_unified_fallback(
     body: _UnifiedFallbackBody,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存兜底链路统一开关（写 SystemConfig，60 秒内热生效，无需重启）。
 
     开 = 一个豆瓣入口（豆瓣 rich → 多源引擎含豆瓣源）；
     关 = 回滚到 Step 1 部署后的原行为。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     enabled = body.enabled
     if enabled is None:
@@ -1956,6 +2279,7 @@ def requeue_missing_metadata(
     body: _RequeueMissingMetadataBody,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """存量重认：把「done 但缺身份/海报/简介任一」的顶层剧/电影翻回 pending。
 
@@ -1964,6 +2288,11 @@ def requeue_missing_metadata(
     真跑须显式传 dry_run=False，按 limit 分批，重复调用直到
     matched=0。翻回的条目由补全工人按 priority=50 优先重认。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import enrich_worker
     out = enrich_worker.requeue_missing_metadata_top(
         db, limit=body.limit, dry_run=body.dry_run)

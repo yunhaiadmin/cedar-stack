@@ -36,12 +36,13 @@ outcome 在各路查询层按同一映射预过滤（不是页内过滤），tot
 只读，不写库。鉴权与管理端其他口同口径（get_current_admin）。
 """
 from __future__ import annotations
+from backend import go_biz
 
 import json
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import and_, not_, or_
 from sqlalchemy.orm import Session
 
@@ -350,9 +351,14 @@ def audit_events(source: str = "", category: str = "",
                  outcome: str = "", start: str = "", end: str = "",
                  limit: int = 50, offset: int = 0,
                  db: Session = Depends(get_db),
-                 admin=Depends(get_current_admin)):
+                 admin=Depends(get_current_admin), request: Request = None):
     """双盘审计台账：三路记录归一合并查询（只读）。筛选与归一
     口径见模块 docstring。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     start_dt = _parse_dt(start, "start")
     end_dt = _parse_dt(end, "end")

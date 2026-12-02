@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import config_service, models
+from backend import go_biz, config_service, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.config_schema import ConfigValueError
 from backend.database import get_db
@@ -45,9 +45,15 @@ def _response(db: Session) -> dict:
 def get_privacy_policy(
     db: Session = Depends(get_db),
     _admin: models.WebUser = Depends(get_current_admin),
+    request: Request = None,
 ) -> dict:
     """当前已保存的自定义正文（未存过时 content 为空，另附现行
     正文的 Markdown 转写供起稿）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return _response(db)
 
 
@@ -60,6 +66,11 @@ def update_privacy_policy(
 ) -> dict:
     """整份保存：空正文 = 删行回落内置正文；非空落库并回读实际
     生效的正文。审计只记长度与是否自定义，不记正文原文。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         config_service.save_config(
             db,

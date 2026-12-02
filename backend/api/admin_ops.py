@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from backend import (authlog, codes, devices, library_scope, models,
                      realms, share_guard)
-from backend import access_guard  # noqa: E402  - 与其余模块同一行导入
+from backend import go_biz, access_guard  # noqa: E402  - 与其余模块同一行导入
 from backend.api.invitation import _generate_invite_code
 from backend.api.admin_core import _audit, get_current_admin
 from backend.api.pagination import pagination_params
@@ -188,6 +188,7 @@ def list_codes(
     realm_id: Optional[int] = None,
     limit: int = 100,
     offset: int = 0,
+    request: Request = None,
 ):
     """卡码列表（类型 / 状态 / 关键字 / 出品人 / 归属服筛选 + 分页）
 
@@ -196,6 +197,11 @@ def list_codes(
     传 ``exclude_code_type=1`` 把存量注册码排除在外，统计页仍可按
     ``code_type=1`` 查存量行做审计。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     query = realms.scope(db.query(models.RegistrationCode),
                          models.RegistrationCode.realm_id, scope_id)
@@ -307,12 +313,18 @@ def list_code_redemptions(
     code_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单张码的核销流水：谁在何时核销了它（核销记录表为唯一出处）。
 
     会员卡码页看核销明细走这里；存量注册码的历史核销同样落在这张
     表（code_kind='reg'），口径一致。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     code = db.query(models.RegistrationCode).filter(
         models.RegistrationCode.id == code_id
     ).first()
@@ -348,8 +360,14 @@ def code_stats(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
     realm_id: Optional[int] = None,
+    request: Request = None,
 ):
     """卡码总览：按类型统计 + 诱饵命中 + 累计授予天数（按服；``realm_id=0`` 为全部服）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     base = realms.scope(db.query(models.RegistrationCode),
                         models.RegistrationCode.realm_id, scope_id)
@@ -429,12 +447,18 @@ def list_code_batches(
     realm_id: Optional[int] = None,
     limit: int = 100,
     offset: int = 0,
+    request: Request = None,
 ):
     """批次列表：按 batch_id 聚合（总数 / 已核销数 / 可用数 / 批次名 / 出品人）
 
     只含真批次（batch_id 非空）；存量无批码各自成批、不进此列表。
     ``realm_id=0`` 看全部服，不传看当前服（与 list 同口径）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     base = realms.scope(db.query(models.RegistrationCode),
                         models.RegistrationCode.realm_id, scope_id)
@@ -536,11 +560,17 @@ def export_code_batch(
     batch_id: str,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """按批导出：纯文本、一行一码（按生成顺序），供把整批发给渠道。
 
     批次不存在返回 404。与其他 GET 同口径不写审计（读操作）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = (
         db.query(models.RegistrationCode)
         .filter(models.RegistrationCode.batch_id == batch_id)
@@ -814,8 +844,14 @@ def delete_code(
 def list_whitelist_accounts(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """白名单账号名单：核销过白名单码的账号与三处永久状态（codes.whitelist_accounts）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {"success": True, "accounts": codes.whitelist_accounts(db)}
 
 
@@ -842,7 +878,13 @@ def revoke_whitelist_account(
 def device_stats(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     cutoff = datetime.now() - timedelta(days=devices.ACTIVE_DEVICE_DAYS)
     total = db.query(func.count(models.UserDevice.id)).scalar() or 0
     active = db.query(func.count(models.UserDevice.id)).filter(
@@ -873,8 +915,14 @@ def list_all_devices(
     only_blocked: bool = False,
     limit: int = 100,
     offset: int = 0,
+    request: Request = None,
 ):
     """跨用户设备审查"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.UserDevice, models.WebUser).outerjoin(
         models.WebUser, models.WebUser.id == models.UserDevice.user_id
     )
@@ -924,8 +972,14 @@ def update_device(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """封禁 / 解封设备（封禁同时吊销该设备令牌）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     device = db.query(models.UserDevice).filter(
         models.UserDevice.user_id == user_id,
         models.UserDevice.device_id == device_id,
@@ -959,8 +1013,14 @@ def delete_device(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """移除设备并吊销令牌（踢下线）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     ok = devices.remove_device(db, user_id, device_id, revoke_tokens=True)
     if not ok:
         raise HTTPException(status_code=404, detail="设备不存在")
@@ -974,10 +1034,16 @@ def revoke_emby_token(
     token_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """阶段 3（#22）：单令牌吊销——管理端单独踢掉某一个兼容层令牌，
     不碰该用户其它令牌与门户 JWT 会话。令牌值只存哈希，响应不回传任何
     令牌材料，只回用户与设备标识。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     row = db.query(em.EmbyApiToken).filter(em.EmbyApiToken.id == token_id).first()
@@ -1006,8 +1072,14 @@ def list_login_logs(
     success: Optional[bool] = None,
     limit: int = 100,
     offset: int = 0,
+    request: Request = None,
 ):
     """登录与风控事件日志"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.LoginLog)
     kw = (username or "").strip()
     if kw:
@@ -1067,8 +1139,14 @@ def purge_login_logs(
     request: LogPurgeRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """按保留天数清理日志（days=0 清空）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if request.days == 0:
         deleted = int(db.query(models.LoginLog).delete(synchronize_session=False) or 0)
         db.commit()
@@ -1095,6 +1173,7 @@ def get_share_guard(
     kind: str = "",
     limit: int = 100,
     offset: int = 0,
+    request: Request = None,
 ):
     """防共享策略 + 事件流水 + 近 24h 概览（只读，运营与只读角色都能看）
 
@@ -1102,6 +1181,11 @@ def get_share_guard(
     自己的记忆，不是异常。它留在库里（判定要靠它记住上一次的城市），但不进这一页——
     否则列表里绝大多数是「用户还在原地」，概览数字也会被它冲高到失去意义。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.ShareGuardEvent).filter(
         models.ShareGuardEvent.is_baseline.is_(False)
     )
@@ -1157,11 +1241,17 @@ def update_share_guard_policy(
     payload: ShareGuardPolicyRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """写回防共享策略（只认白名单里的键，非法值保持原值不动）
 
     不静默降级：写入后返回**真实生效值**，前端照它回填，不自己猜。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     applied = share_guard.write_policy(db, payload.policy)
     _audit(db, current_admin, "share_guard_policy_update", "system", None, applied)
     db.commit()
@@ -1181,8 +1271,14 @@ def purge_share_guard_events(
     payload: ShareGuardPurgeRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """清理防共享事件（days=0 = 清空全部）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if payload.days == 0:
         deleted = int(db.query(models.ShareGuardEvent).delete(synchronize_session=False) or 0)
         db.commit()
@@ -1206,8 +1302,14 @@ def purge_share_guard_events(
 def get_access_guard(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """当前访问拦截策略（只读，运营与只读角色都能看）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {"success": True, "policy": access_guard.policy_payload(db)}
 
 
@@ -1220,11 +1322,17 @@ def update_access_guard_policy(
     payload: AccessGuardPolicyRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """写回访问拦截策略（只认白名单里的键，非法值保持原值不动）
 
     不静默降级：返回**真实生效值**，前端照它回填。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     applied = access_guard.write_policy(db, payload.policy)
     _audit(db, current_admin, "access_guard_policy_update", "system", None, applied)
     db.commit()
@@ -1245,12 +1353,18 @@ def preview_access_guard(
     payload: AccessGuardPreviewRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """用当前规则试跑一个样本 IP / UA，**不拦截任何东西**。
 
     开「只允许国内」这类规则之前先拿自己的 IP 跑一遍，比开完发现进不来
     再去改配置要安全得多。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _audit(db, current_admin, "access_guard_preview", "system", None,
            {"ip": payload.ip, "user_agent": payload.user_agent[:200]})
     db.commit()
@@ -1281,8 +1395,14 @@ class LibraryScopeDefaultRequest(BaseModel):
 def get_library_scope(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """媒体库可见范围：默认范围 + 逐用户覆盖 + 可选库与用户（只读）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     payload = library_scope.policy_payload(db)
     return {"success": True, **payload}
 
@@ -1292,8 +1412,14 @@ def update_library_scope_default(
     request: LibraryScopeDefaultRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """保存服务器默认范围"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         applied = library_scope.write_default(db, request.enabled, request.library_ids)
     except ValueError as exc:
@@ -1315,8 +1441,14 @@ def update_library_scope_user(
     request: LibraryScopeUserRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """保存某个用户的单独覆盖（``enabled=false`` = 恢复跟随服务器默认）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     target = db.query(models.WebUser).filter(models.WebUser.id == user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="用户不存在")
@@ -1338,8 +1470,14 @@ def delete_library_scope_user(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """删掉某个用户的覆盖 = 彻底回到跟随默认"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     applied = library_scope.remove_user_override(db, user_id)
     _audit(db, current_admin, "remove_library_scope_user", "user", user_id, applied)
     db.commit()
@@ -1435,8 +1573,14 @@ def generate_invitation_codes(
     request: InvitationCodeGenerateRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """批量生成：一次给某个用户发 N 张同规格的渠道码"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     owner = db.query(models.WebUser).filter(
         models.WebUser.id == request.owner_user_id
     ).first()
@@ -1519,8 +1663,14 @@ def update_invitation_code(
     request: InvitationCodeUpdateRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """改邀请码：次数 / 有效天数 / 白名单 / 启停"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     code = db.query(models.InvitationCode).filter(
         models.InvitationCode.id == code_id
     ).first()
@@ -1574,8 +1724,14 @@ def revoke_invitation_codes(
     request: InvitationCodeRevokeRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """批量作废：只翻 is_active，不删行——已经产生的邀请关系还指着这些码"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = db.query(models.InvitationCode).filter(
         models.InvitationCode.id.in_(request.ids)
     ).all()
@@ -1599,8 +1755,14 @@ def list_invitation_codes(
     batch_id: str = "",
     limit: int = 100,
     offset: int = 0,
+    request: Request = None,
 ):
     """邀请码列表（关键字 / 归属人 / 状态 / 批次筛选 + 使用情况汇总）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.InvitationCode)
     if owner_user_id:
         query = query.filter(models.InvitationCode.user_id == owner_user_id)

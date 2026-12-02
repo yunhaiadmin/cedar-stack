@@ -23,7 +23,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import account_security as sec
+from backend import go_biz, account_security as sec
 from backend import models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
@@ -63,8 +63,14 @@ def admin_get_user_totp(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """查看某用户的 TOTP 状态（不含密钥材料）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     user = _get_user_or_404(db, user_id)
     return _totp_status_out(user, sec.get_totp_row(db, user_id))
 
@@ -80,6 +86,11 @@ def admin_reset_user_totp(
 
     没有任何绑定行时 404（无可重置之物，不写审计）。删除与审计同一事务。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_user_or_404(db, user_id)
     row = sec.get_totp_row(db, user_id)
     if row is None:

@@ -7,10 +7,11 @@
 """
 
 from __future__ import annotations
+from backend import go_biz
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -39,11 +40,17 @@ def list_overrides(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
+    staff=Depends(require_staff), request: Request = None,
 ):
     """覆盖列表：只 join 活条目出数（条目已删的孤行不展示、不影响出图）。
 
     分页信封 ``{items, total}``：total 为同一 join/过滤口径下的总数。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     base = (
         db.query(em.MediaItemArtworkOverride, em.MediaItem)
         .join(em.MediaItem, em.MediaItem.id == em.MediaItemArtworkOverride.item_id)
@@ -79,8 +86,14 @@ def set_override(
     payload: OverrideIn,
     admin=Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """新增或更新覆盖：条目不存在 → 404；kind/URL 非法 → 400。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = db.query(em.MediaItem).filter(em.MediaItem.id == payload.item_id).first()
     if item is None:
         raise HTTPException(status_code=404, detail="条目不存在")
@@ -108,8 +121,14 @@ def delete_override(
     kind: str,
     db: Session = Depends(get_db),
     admin=Depends(require_staff),
+    request: Request = None,
 ):
     """取消覆盖：无此行 → 404。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if not item_artwork.cancel_override(db, item_id, kind):
         raise HTTPException(status_code=404, detail="没有这条覆盖")
     admin_id = getattr(admin, "id", None)
@@ -125,13 +144,18 @@ class CoverStrategyIn(BaseModel):
 
 
 @router.get("/cover-strategy")
-def get_cover_strategy(db: Session = Depends(get_db)):
+def get_cover_strategy(db: Session = Depends(get_db), staff=Depends(require_staff), request: Request = None):
     """库封面策略（管理端图片与顺序页）：生效顺序 + 各来源现状。
 
     env_order 非空时文件配置优先，管理端保存暂不生效（仍可先保存，
     与条目图覆盖「先配好再开开关」同口径）；borrow_enabled 为文件
     配置开关现状（只读，借代表一步仅在其开启时生效）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {
         "stored_order": library_covers.stored_strategy_order(db),
         "env_order": library_covers.env_strategy_order(),
@@ -146,10 +170,16 @@ def set_cover_strategy(
     payload: CoverStrategyIn,
     db: Session = Depends(get_db),
     admin=Depends(require_staff),
+    request: Request = None,
 ):
     """保存库封面策略顺序：未知步骤 → 400；空表 → 400（至少保留一步）；
     重复步骤按首次出现去重。存 system_configs，不新增 env 键；出图侧
     下次调用即生效（无缓存）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     steps: list[str] = []
     for entry in payload.order:
         step = str(entry).strip()
@@ -190,8 +220,13 @@ class CoverMirrorRetryIn(BaseModel):
 
 
 @router.get("/cover-mirrors")
-def cover_mirror_stats(db: Session = Depends(get_db)):
+def cover_mirror_stats(db: Session = Depends(get_db), staff=Depends(require_staff), request: Request = None):
     """图床镜像只读可见性：各状态行数 + 镜像目录总字节。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return cover_mirror.mirror_stats(db)
 
 
@@ -200,9 +235,15 @@ def cover_mirror_retry(
     payload: CoverMirrorRetryIn,
     db: Session = Depends(get_db),
     admin=Depends(require_staff),
+    request: Request = None,
 ):
     """图床镜像手动重推：无行 → 404；failed/dead → pending（计数清零）；
     进行中或已成功 → 409（不动）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     result = cover_mirror.retry_mirror(db, (payload.source_hash or "").strip())
     if result is None:
         raise HTTPException(status_code=404, detail="没有这条镜像")

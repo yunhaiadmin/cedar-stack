@@ -44,12 +44,12 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.api.pagination import pagination_params
 from backend.database import get_db
@@ -192,7 +192,7 @@ def _fold_group(groups: dict, key: str, *, name, image, tmdb_id,
 @admin_people_router.get("")
 def list_people(q: str = "", limit: int = 50, offset: int = 0,
                 current_admin: models.WebUser = Depends(get_current_admin),
-                db: Session = Depends(get_db)):
+                db: Session = Depends(get_db), request: Request = None):
     """人物列表：按规范键聚合 credits 行，works 多者靠前。
 
     搜索：姓名子串（ILIKE），或数字串精确匹配 TMDB id。
@@ -200,6 +200,11 @@ def list_people(q: str = "", limit: int = 50, offset: int = 0,
     侧折成规范键——与门户键口径一致；姓名组代表名取组内最小姓名
     （同组姓名只差空白 / 大小写，属 portal 粗筛同等口径）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     q = (q or "").strip()
     groups: dict[str, dict] = {}
@@ -255,12 +260,17 @@ class PersonRenameRequest(BaseModel):
 @admin_people_router.post("/rename")
 def rename_person(req: PersonRenameRequest,
                   current_admin: models.WebUser = Depends(get_current_admin),
-                  db: Session = Depends(get_db)):
+                  db: Session = Depends(get_db), request: Request = None):
     """改名：只改本组全部 credits 行的显示名，其余字段一律不动。
 
     新名与本组同名（归一化后）→ 幂等返回不落日志；与另一人物同名 →
     409（改名不并人，并人走合并）。指向旧键的人员收藏同步改指新键。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     kind, value = _parse_key(req.key)
     rows = _rows_for_group(db, kind, value)
     if not rows:
@@ -345,8 +355,13 @@ def _merge_plan(db: Session, source_key: str, target_key: str) -> dict:
 @admin_people_router.get("/merge-preview")
 def merge_preview(source_key: str, target_key: str,
                   current_admin: models.WebUser = Depends(get_current_admin),
-                  db: Session = Depends(get_db)):
+                  db: Session = Depends(get_db), request: Request = None):
     """合并预览（只读）：将迁移 / 将去重的关联数与合并后对账数，供确认弹窗展示。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     plan = _merge_plan(db, source_key, target_key)
     return {
         "source": plan["source"], "target": plan["target"],
@@ -369,11 +384,16 @@ class PersonMergeRequest(BaseModel):
 @admin_people_router.post("/merge")
 def merge_person(req: PersonMergeRequest,
                  current_admin: models.WebUser = Depends(get_current_admin),
-                 db: Session = Depends(get_db)):
+                 db: Session = Depends(get_db), request: Request = None):
     """合并：单事务内逐行处置源组 credits 行 + 收藏改指 + AdminLog，末尾对账返回。
 
     对账口径：合并后关联数 = 目标原关联数 + 迁移数；作品数 = 两组条目并集。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     plan = _merge_plan(db, req.source_key, req.target_key)
     s_agg, t_agg = plan["source"], plan["target"]
     t_by_item = {r.item_id: r for r in plan["t_rows"]}

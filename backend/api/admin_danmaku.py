@@ -34,7 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import config_service, danmaku as danmaku_core, models
+from backend import go_biz, config_service, danmaku as danmaku_core, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.api.pagination import pagination_params
 from backend.config_schema import ConfigValueError
@@ -58,8 +58,14 @@ class DanmakuConfigRequest(BaseModel):
 def danmaku_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取当前弹幕设置（默认值已代入，与用户端生效口径一致）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return danmaku_core.get_settings(db)
 
 
@@ -71,6 +77,11 @@ def danmaku_update_config(
     db: Session = Depends(get_db),
 ):
     """保存弹幕设置：整批走 schema 校验，非法值 400；写时失效，用户端下次读取即生效。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     values = {
         danmaku_core.KEY_ENABLED: request.enabled,
         danmaku_core.KEY_BLOCKED_WORDS: request.blocked_words,
@@ -123,12 +134,18 @@ def list_danmaku_comments(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """全站弹幕列表：按发送时间倒序，支持条目/用户精确筛 + 关键词筛。
 
     关键词同时匹配弹幕正文、用户名与条目名（任一命中即入列，与
     追剧订阅管理列表同一口径）。治理面不受站点开关限制。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
 
     query = db.query(em.DanmakuComment)
@@ -183,6 +200,11 @@ def delete_danmaku_comment(
     删除前把作者/条目/正文摘要快照进 AdminLog，删后仍可追溯；
     行不存在 404。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = (db.query(em.DanmakuComment)
            .filter(em.DanmakuComment.id == comment_id).first())
     if row is None:
@@ -236,8 +258,14 @@ def list_danmaku_mutes(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """禁言名单：按最近设置倒序；已自然到期的行保留展示（active=false）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     query = db.query(em.DanmakuMute)
     total = query.count()
@@ -269,6 +297,11 @@ def create_danmaku_mute(
     permanent 与 duration_hours 二选一：永久时 muted_until 存 NULL；
     定时按当前时间 + 小时数算到期。用户不存在 404，时长非法 400。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     user = (db.query(models.WebUser)
             .filter(models.WebUser.id == request.user_id).first())
     if user is None:
@@ -313,6 +346,11 @@ def delete_danmaku_mute(
     db: Session = Depends(get_db),
 ):
     """解除一个用户的弹幕禁言（删行）；该用户没有禁言行时 404。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = (db.query(em.DanmakuMute)
            .filter(em.DanmakuMute.user_id == user_id).first())
     if row is None:

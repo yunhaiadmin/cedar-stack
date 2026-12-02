@@ -41,7 +41,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.emby_server import models as em
@@ -94,9 +94,15 @@ def get_effective_ranking(
     limit: int = Query(50, ge=1, le=100),
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """生效榜预览：与用户端 GET /search/hot 同一合并函数、同一口径，
     只是多带 term_key / pinned 供页面关联操作。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _check_days(days)
     return {
         "days": days,
@@ -111,8 +117,14 @@ def list_search_terms(
     limit: int = Query(100, ge=1, le=200),
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """窗口内原始聚合词表（不剔除下榜词），每行带当前干预状态。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _check_days(days)
     agg = search_stats.aggregate_terms(db, days=days)
     overrides = {r.term_key: r for r in search_stats.list_overrides(db)}
@@ -135,8 +147,14 @@ def list_search_terms(
 def list_search_overrides(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """干预列表：置顶（按 pin_order）在前、下榜在后。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {"items": [_override_out(r) for r in search_stats.list_overrides(db)]}
 
 
@@ -159,6 +177,11 @@ def set_search_override(
 ):
     """新增或修改一个词的干预。同一词重复提交即改模式（幂等口径）：
     转置顶且原先不是置顶时排到置顶区末尾，已置顶的改他项不换序。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if req.mode not in _MODES:
         raise HTTPException(status_code=400, detail="mode 只支持 pin / block")
     term_key = search_stats.normalize_search_term(req.term)
@@ -199,6 +222,11 @@ def reorder_search_overrides(
 ):
     """置顶区整体重排：提交的键集合必须恰好等于当前全部置顶词，
     防止两人同时编辑时用过期顺序覆盖（集合不符 400，先刷新再排）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     pins = (db.query(em.SearchTermOverride)
             .filter(em.SearchTermOverride.mode == "pin").all())
     by_key = {r.term_key: r for r in pins}
@@ -224,6 +252,11 @@ def remove_search_override(
 ):
     """取消一个词的干预（置顶 / 下榜都走这里）：删干预行，词恢复
     按统计自然上榜。不存在 404。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     term_key = search_stats.normalize_search_term(term)
     if not term_key:
         raise HTTPException(status_code=400, detail="搜索词不能为空")
@@ -250,6 +283,11 @@ def delete_search_term_stats(
     """删除一个词的全部统计行：词立即下榜，之后再被搜索会重新累计。
     该词的置顶行随删（不然删完仍置顶在榜上）；下榜行保留（删数据
     不等于解除屏蔽）。统计与干预都不存在时 404。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     term_key = search_stats.normalize_search_term(term)
     if not term_key:
         raise HTTPException(status_code=400, detail="搜索词不能为空")

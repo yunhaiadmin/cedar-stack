@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.watch_together import watch_together_hub
@@ -71,8 +71,14 @@ def _decorate(db: Session, view: dict) -> dict:
 async def list_watch_together_rooms(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """一起看房间列表：全部活房间，按创建时间倒序。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     views = await watch_together_hub.list_rooms_admin()
     names = _item_names(
         db, {v.get("item_id") for v in views} - {None, ""})
@@ -95,8 +101,14 @@ async def get_watch_together_room(
     code: str,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """一起看房间详情：成员名单 + 同步参数（播放态外推进度/倍速）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     view = await watch_together_hub.get_room_admin(code)
     if view is None:
         raise HTTPException(status_code=404, detail="房间不存在或已结束")
@@ -111,6 +123,11 @@ async def close_watch_together_room(
     db: Session = Depends(get_db),
 ):
     """强制关房：广播结束、摘连接、删记录，写 AdminLog 审计。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
     view = await watch_together_hub.force_close_room(code)
     if view is None:

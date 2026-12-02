@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.ratelimit import client_ip
@@ -56,8 +56,14 @@ def _require(slug: str) -> None:
 def list_capabilities(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """能力总览（后台中心页用）：标题、说明、分组、是否启用 / 已配置"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {"capabilities": integrations.list_capabilities(db)}
 
 
@@ -66,8 +72,14 @@ def get_capability(
     slug: str,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单个能力的字段表与当前值（密钥为掩码）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require(slug)
     return integrations.get_capability(db, slug)
 
@@ -81,6 +93,11 @@ def save_capability(
     db: Session = Depends(get_db),
 ):
     """保存能力配置；密钥留空或 ****** 视为不修改"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require(slug)
     result = integrations.save_capability(db, slug, request.values)
     _audit(
@@ -108,6 +125,11 @@ def test_capability(
     所以同样留审计——「为什么我们的 SMTP 往这个地址发过邮件」要能在操作日志里对上人；
     只记能力名与结果，**不记 payload**（里面可能带收件人与凭据）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require(slug)
     payload: Optional[dict] = request.payload or {}
     result = integrations.test_capability(db, slug, payload)

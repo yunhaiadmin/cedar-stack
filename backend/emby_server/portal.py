@@ -27,7 +27,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session, aliased
 
-from backend import line_quota, models, realms, subscriptions
+from backend import go_biz, line_quota, models, realms, subscriptions
 from backend.database import get_db, SessionLocal
 
 from backend.emby_server import models as em
@@ -1886,8 +1886,13 @@ def admin_overview(staff: models.WebUser = Depends(require_staff), db: Session =
 
 @admin_emby_router.get("/libraries")
 def list_libraries(staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db),
-                         realm_id: int | None = None):
+                         realm_id: int | None = None, request: Request = None):
     """媒体库清单（按服；realm_id=0 表示全部服）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     query = realms.scope_inclusive(db.query(em.Library), em.Library.realm_id, scope_id)
     libs = query.order_by(em.Library.id).all()
@@ -2757,12 +2762,17 @@ def fs_watch_status(staff: models.WebUser = Depends(require_staff)):
 
 
 @admin_emby_router.get("/scan-queue")
-def scan_queue_snapshot(staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db)):
+def scan_queue_snapshot(staff: models.WebUser = Depends(require_staff), db: Session = Depends(get_db), request: Request = None):
     """扫描队列快照：正在跑的、排队等着的、最近完成的，以及远程 IO 计数
 
     为什么需要它：串联化之后「点了扫描却没动」变成了一件正常的事（在排队），
     没有这个面板就只能靠日志猜「到底在等谁」。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     data = scan_queue.snapshot()
     names = {
         mount.id: mount_lib.mount_label(mount)
@@ -2781,12 +2791,17 @@ def scan_queue_snapshot(staff: models.WebUser = Depends(require_staff), db: Sess
 
 
 @admin_emby_router.delete("/scan-queue/{lib_id}")
-def cancel_queued_scan(lib_id: int, staff: models.WebUser = Depends(require_staff)):
+def cancel_queued_scan(lib_id: int, staff: models.WebUser = Depends(require_staff), request: Request = None, db: Session = Depends(get_db)):
     """取消一个**还在排队**的扫描（正在跑的不能取消：停了会留下半个库的状态）
 
     写操作审计（v2.30.0）由 `emby_server/audit.py` 的中间件统一记录，
     这里不再各自写一行 `_audit(...)`：端点会新增，而「记得补审计」不是一种机制。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     outcome = scan_queue.cancel(lib_id)
     if outcome == "running":
         raise HTTPException(status_code=409, detail="该媒体库正在扫描中，无法取消（请等它跑完）")
@@ -2916,11 +2931,16 @@ def reachability_report(staff: models.WebUser = Depends(require_staff),
 
 @admin_emby_router.get("/libraries/{lib_id}/scan-live")
 def library_scan_live(lib_id: int, staff: models.WebUser = Depends(require_staff),
-                      db: Session = Depends(get_db)):
+                      db: Session = Depends(get_db), request: Request = None):
     """单个媒体库的实时扫描状态（排队/进度）；空闲返回 204
 
     列表接口已经带了这个字段，这个端点只是给「盯着一个库看」的页面（轮询间隔更短）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lib = db.query(em.Library).filter(em.Library.id == lib_id).first()
     if not lib:
         raise HTTPException(status_code=404, detail="媒体库不存在")

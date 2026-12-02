@@ -18,11 +18,11 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models as base_models
+from backend import go_biz, models as base_models
 from backend.api.admin_scrape import TmdbBindRequest, bind_tmdb_id
 from backend.database import get_db
 from backend.emby_server import identify_review as irev
@@ -85,8 +85,14 @@ def list_identify_review_tasks(
     page_size: int = Query(default=20, ge=1, le=100),
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """审查队列分页列表（默认全部状态、最新在前；status 可筛 pending 等）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         rows, total = irev.list_reviews(db, status=status, page=page,
                                         page_size=page_size)
@@ -105,8 +111,14 @@ def get_identify_review_task(
     task_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """审查任务详情（含入队时的证据快照：候选与分数）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     task = _get_task_or_404(db, task_id)
     return _task_payload(db, task, with_evidence=True)
 
@@ -121,11 +133,17 @@ def bind_identify_review_task(
     req: ReviewBindRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """处置：绑定到指定 TMDB。绑定本体走 bind_tmdb_id 唯一实现（先校验
     ID 存在、再补详情、并锁定为人工成果）；绑定成功后审查行落 bound。
     绑定失败（ID 不存在等）原样返回其错误，审查行保持 pending。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     task = _get_task_or_404(db, task_id)
     _require_pending(task)
     tid = (req.tmdb_id or "").strip()
@@ -161,8 +179,14 @@ def ignore_identify_review_task(
     task_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """处置：忽略。条目保持终态 none 现状，审查行落 ignored 留痕。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     task = _get_task_or_404(db, task_id)
     _require_pending(task)
     try:
@@ -178,11 +202,17 @@ def rerun_identify_review_task(
     task_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """处置：重跑识别。条目重新排入补全队列（含失效阴性搜索缓存），
     审查行落 requeued；重跑若再次低置信收尾，会刷新同一条 pending 行
     的证据（入队幂等），不会堆新行。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     task = _get_task_or_404(db, task_id)
     _require_pending(task)
     item = (db.query(em.MediaItem)

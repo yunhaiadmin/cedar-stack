@@ -10,8 +10,9 @@
 """
 
 from __future__ import annotations
+from backend import go_biz
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from backend.api.admin_core import get_current_admin
@@ -35,12 +36,18 @@ def list_storage_bindings(
     offset: int = 0,
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """全站绑定列表（管理端）：按用户 / 状态过滤，id 倒序。
 
     凭据口径：每行复用 ``serialize_binding``（不出凭据原文与密封值），
     仅额外加 ``user_id``（管理端需知归属，credential_id 仍不给）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     q = db.query(em.UserStorageBinding)
     if user_id is not None:

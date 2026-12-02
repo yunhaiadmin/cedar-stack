@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.user import get_current_user
 from backend.database import get_db
 from backend.emby_server.public_url import configured_public_url
@@ -72,6 +72,12 @@ user_guide_router = APIRouter(prefix="/api/user", tags=["新人指南"])
 def guide_server_address(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """新人指南页服务器地址：登录 + 播放资格才下发地址本体。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return guide_server_address_payload(db, current_user)

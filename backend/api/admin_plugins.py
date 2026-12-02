@@ -16,7 +16,7 @@ from fastapi import (APIRouter, Body, Depends, File, HTTPException, Request,
                      UploadFile)
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.plugins import packages, registry
@@ -80,7 +80,12 @@ def _ip(request: Request):
 
 @router.get("")
 def list_plugins(admin: models.WebUser = Depends(get_current_admin),
-                 db: Session = Depends(get_db)):
+                 db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = registry.list_rows(db)
     return {"plugins": [_row_view(db, row) for row in rows]}
 
@@ -88,7 +93,12 @@ def list_plugins(admin: models.WebUser = Depends(get_current_admin),
 @router.get("/{plugin_id}")
 def get_plugin(plugin_id: str,
                admin: models.WebUser = Depends(get_current_admin),
-               db: Session = Depends(get_db)):
+               db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = _get_row_or_404(db, plugin_id)
     return _row_view(db, row, detail=True)
 
@@ -97,6 +107,11 @@ def get_plugin(plugin_id: str,
 def enable_plugin(plugin_id: str, request: Request,
                   admin: models.WebUser = Depends(get_current_admin),
                   db: Session = Depends(get_db)):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_row_or_404(db, plugin_id)
     try:
         row = registry.set_enabled(db, plugin_id, True)
@@ -113,6 +128,11 @@ def enable_plugin(plugin_id: str, request: Request,
 def disable_plugin(plugin_id: str, request: Request,
                    admin: models.WebUser = Depends(get_current_admin),
                    db: Session = Depends(get_db)):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_row_or_404(db, plugin_id)
     try:
         row = registry.set_enabled(db, plugin_id, False)
@@ -130,6 +150,11 @@ def save_plugin_config(plugin_id: str, request: Request,
                        payload: dict = Body(...),
                        admin: models.WebUser = Depends(get_current_admin),
                        db: Session = Depends(get_db)):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = _get_row_or_404(db, plugin_id)
     try:
         registry.save_config(db, plugin_id, payload or {})
@@ -147,6 +172,11 @@ def install_plugin(request: Request,
                    file: UploadFile = File(...),
                    admin: models.WebUser = Depends(get_current_admin),
                    db: Session = Depends(get_db)):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     data = file.file.read()
     try:
         row = packages.install_package(
@@ -166,6 +196,11 @@ def install_plugin(request: Request,
 def uninstall_plugin(plugin_id: str, request: Request,
                      admin: models.WebUser = Depends(get_current_admin),
                      db: Session = Depends(get_db)):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = _get_row_or_404(db, plugin_id)
     if row.source == registry.SOURCE_BUILTIN:
         # 内置卸载 = 墓碑（design-4 第四节）：置 uninstalled、清配置
@@ -199,6 +234,11 @@ def reinstall_plugin(plugin_id: str, request: Request,
                      admin: models.WebUser = Depends(get_current_admin),
                      db: Session = Depends(get_db)):
     """内置插件重装：墓碑转正（当前版本清单 + 出厂配置），热生效。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_row_or_404(db, plugin_id)
     try:
         row = registry.reinstall(db, plugin_id)
@@ -215,8 +255,13 @@ def reinstall_plugin(plugin_id: str, request: Request,
 @router.get("/{plugin_id}/purge-preview")
 def purge_preview(plugin_id: str,
                   admin: models.WebUser = Depends(get_current_admin),
-                  db: Session = Depends(get_db)):
+                  db: Session = Depends(get_db), request: Request = None):
     """卸载可选清理的预览：data_scope 内各表当前行数。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = _get_row_or_404(db, plugin_id)
     try:
         tables = registry.purge_preview(db, plugin_id)
@@ -234,6 +279,11 @@ def purge_data(plugin_id: str, request: Request,
                db: Session = Depends(get_db)):
     """受控清理业务数据：独立端点、独立审计；须传 confirm_id
     与插件 id 一致（管理端输入复核），只删 data_scope 声明的表。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_row_or_404(db, plugin_id)
     try:
         deleted = registry.purge_data(

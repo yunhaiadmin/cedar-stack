@@ -8,12 +8,12 @@
 未设置时返回空数组，前端按默认顺序（id 升序）显示。
 """
 import json
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend import models
+from backend import go_biz, models
 from backend.models import SystemConfig
 from backend.api.admin_core import get_current_admin
 from backend.emby_server import models as emby_models
@@ -63,12 +63,18 @@ def set_section_order(
     body: OrderUpdate,
     db: Session = Depends(get_db),
     _admin: models.WebUser = Depends(get_current_admin),
+    request: Request = None,
 ):
     """保存板块顺序。body: {"order": [24, 22, 26, ...]}
 
     P1 修复（审查）：此前无任何鉴权，匿名可改写全站首页板块排序。
     GET 保持公开（首页渲染需要），PUT 仅管理员。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     # 校验：所有 id 必须是存在的 library
     if body.order:
         existing_ids = {

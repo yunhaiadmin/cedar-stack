@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Request
 from sqlalchemy.orm import Session
 
-from backend import danmu_api as core_api
+from backend import go_biz, danmu_api as core_api
 from backend import subscriptions
 from backend.api.user import get_current_user
 from backend.database import get_db
@@ -58,16 +58,26 @@ def _require_view_grant(db: Session, user) -> None:
 
 @user_router.get("/token")
 def danmu_token_status(user=Depends(get_current_user),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db), request: Request = None):
     """弹幕 Token 状态：是否存在有效 token 及其到期时刻（不回明文）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require_view_grant(db, user)
     return core_api.token_status(db, user.id)
 
 
 @user_router.post("/token")
 def danmu_token_generate(user=Depends(get_current_user),
-                         db: Session = Depends(get_db)):
+                         db: Session = Depends(get_db), request: Request = None):
     """生成弹幕 Token（一键，无强因子前置）；已有有效 token 不重复生成。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require_view_grant(db, user)
     before = core_api.token_status(db, user.id)
     core_api.generate_token(db, user.id)
@@ -77,23 +87,33 @@ def danmu_token_generate(user=Depends(get_current_user),
 
 @user_router.delete("/token")
 def danmu_token_delete(user=Depends(get_current_user),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db), request: Request = None):
     """删除弹幕 Token：删除即失效，旧地址随之不可用。
 
     不挂查看门禁：订阅到期的人也要能删掉自己的 token。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     core_api.delete_token(db, user.id)
     return {"exists": False, "expires_at": None}
 
 
 @user_router.get("/lines")
 def danmu_lines(user=Depends(get_current_user),
-                db: Session = Depends(get_db)):
+                db: Session = Depends(get_db), request: Request = None):
     """弹幕线路列表：{id, name, note, host, enabled}，顺序即展示顺序。
 
     暂停线路（enabled=false）照常列出：前端标「暂停服务」不可选，
     不在此过滤（过滤掉用户就不知道有这条线路暂停了）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require_view_grant(db, user)
     return {"lines": core_api.get_lines(db)}
 
@@ -101,7 +121,7 @@ def danmu_lines(user=Depends(get_current_user),
 @user_router.get("/address")
 def danmu_address(line: str = Query(...),
                   user=Depends(get_current_user),
-                  db: Session = Depends(get_db)):
+                  db: Session = Depends(get_db), request: Request = None):
     """为本人拼完整弹幕地址：线路只换 host，路径与 token 不变。
 
     拒绝口径：线路不存在 404（与既有口径一致）；线路已暂停回
@@ -109,6 +129,11 @@ def danmu_address(line: str = Query(...),
     与「未生成 token」的 409 同属状态冲突，detail 区分两者。
     查看门禁在最前：无资格者连线路存在与否都不许探。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _require_view_grant(db, user)
     lines = core_api.get_lines(db)
     target = next((ln for ln in lines if ln["id"] == line), None)

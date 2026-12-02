@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import license_client as lc
+from backend import go_biz, license_client as lc
 from backend import models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
@@ -63,11 +63,17 @@ def _masked_status(db: Session) -> dict:
 def license_get_status(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """授权状态回显：状态、档位、到期、绑定、宽限与到期提醒。
 
     授权码只回掩码（******）+ license_code_set，明文不出本接口。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return _masked_status(db)
 
 
@@ -79,6 +85,11 @@ def license_update_config(
     db: Session = Depends(get_db),
 ):
     """保存授权码 / 绑定域名并立即校验一次，返回最新状态（掩码）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     values: dict[str, str] = {}
     # 掩码回填原样提交 = 不改：前端把 GET 回的 ****** 原样带回时，
     # 绝不能把占位符当新码落库（与全仓 secret 保存口径一致）。
@@ -113,6 +124,11 @@ def license_verify_now(
     db: Session = Depends(get_db),
 ):
     """立即校验：回连授权服务一次（无令牌先激活），返回最新状态。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         lc.refresh(db, force=True)
     except Exception as exc:  # noqa: BLE001

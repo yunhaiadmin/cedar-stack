@@ -14,12 +14,12 @@ import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.database import get_db
 from backend.api.user import get_current_user
 
@@ -400,7 +400,13 @@ def _radar_tasks(db: Session, backlog) -> list:
 def panel_server(
     db: Session = Depends(get_db),
     user: models.WebUser = Depends(get_current_user),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _guard()
     from backend.emby_server import models as em
 

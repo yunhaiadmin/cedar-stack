@@ -8,12 +8,12 @@ import logging
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models, realms
+from backend import go_biz, models, realms
 from backend import servers as registry
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
@@ -195,11 +195,16 @@ def _entry_name(db: Session, kind: str, scope_id: int) -> str:
 
 @router.get("/servers")
 def get_servers(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db),
-                realm_id: Optional[int] = None):
+                realm_id: Optional[int] = None, request: Request = None):
     """当前服的 Emby 服务入口（两个格子：自建 EA / 已有 Emby）
 
     入口是**一个服一个**的：多服部署下每个服各自填自己的地址，默认服沿用历史配置键。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     scope_id = realm_id or realms.active_realm_id(db)
     realm = realms.realm_snapshot(db, scope_id)
     health = mount_health.read_ea_health(db, scope_id)
@@ -241,7 +246,13 @@ async def save_server(
     request: ConnectionRequest,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if request.mode not in ("managed_ea", "external"):
         raise HTTPException(400, "mode 必须是 managed_ea 或 external")
     admin_id = admin.id          # 纯值：下面有提交，之后再读 ORM 属性会在事件循环上回查
@@ -314,6 +325,7 @@ async def save_server_name(
     request: ServerNameRequest,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """改 Emby 服务器显示名（客户端里显示的名字）
 
@@ -321,6 +333,11 @@ async def save_server_name(
     现在落配置键 emby_server_name，System/Info 与用户端账号卡即时生效；
     只改显示名，不影响任何按 id 的关联。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = admin.id
     name = request.name.strip()
     if not name:
@@ -340,11 +357,17 @@ async def save_server_name(
 async def refresh_server_mounts(
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """重新拉一次 EA 视角的挂载体检（「存储挂载」页的「EA 体检」按钮）
 
     只对 managed EA 有意义：一体化（EM 自己出流）与外部 Emby 都不存在这台 EA。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = admin.id          # 纯值：下面有提交，之后再读 ORM 属性会在事件循环上回查
     scope_id = await run_in_threadpool(realms.active_realm_id, db)
     url = await run_in_threadpool(value, db, "emby_managed_url", "", scope_id)
@@ -366,7 +389,13 @@ async def test_server(
     request: ConnectionRequest,
     _: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, _, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if request.mode not in ("managed_ea", "external"):
         raise HTTPException(400, "mode 必须是 managed_ea 或 external")
     # 先校验地址再探测：校验不能只挂在 probe 里，否则替换探测器时就绕过了

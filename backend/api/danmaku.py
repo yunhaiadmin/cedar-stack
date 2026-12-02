@@ -19,11 +19,11 @@ from __future__ import annotations
 import logging
 import math
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import danmaku as danmaku_core
+from backend import go_biz, danmaku as danmaku_core
 from backend.api.user import get_current_user
 from backend.database import get_db
 from backend.emby_server import models as em
@@ -60,8 +60,14 @@ def fetch_danmaku(
     limit: int = Query(500, ge=1, le=1000),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """拉取时间窗内的弹幕：[start, end]，end 缺省 = start 起一小时。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     settings = _require_enabled(db)
     item = _resolve_item(db, item_guid)
     if end is None:
@@ -89,8 +95,14 @@ def post_danmaku(
     body: DanmakuPostRequest,
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """发一条弹幕：校验全过才落库，命中敏感词明确拒绝、不落库。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     settings = _require_enabled(db)
     item = _resolve_item(db, item_guid)
 
