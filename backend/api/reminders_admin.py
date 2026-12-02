@@ -14,7 +14,7 @@
 """
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from backend import config_service, models, reminders
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,14 @@ class ReminderSettingsRequest(BaseModel):
 async def get_expiry_reminders(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """到期提醒口径：开关 / 档位 / 待发条数 / 最近发送记录"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return reminders.reminder_status(db)
 
 
@@ -51,12 +58,18 @@ def update_expiry_reminder_settings(
     request: ReminderSettingsRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """更新到期提醒配置
 
     ``expiry_reminder_days`` 里非法的档位会被忽略，解析后为空则回落到默认 7/3/1，
     不会让后台任务因为一段写错的配置整体失效。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     changed = {}
     values = {}
     for key, value in request.settings.items():

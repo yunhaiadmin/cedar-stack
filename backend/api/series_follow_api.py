@@ -10,7 +10,7 @@
 不触发扫集、不建任务。
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from backend import models
 from backend.api.user import get_current_user
 from backend.database import get_db
 from backend.emby_server import series_follow as sf
+from backend import go_biz
 
 router = APIRouter(prefix="/api/user/series-follows",
                    tags=["追剧订阅"])
@@ -36,8 +37,14 @@ class SeriesFollowRequest(BaseModel):
 def list_series_follows(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """本人订阅与每集转存状态（只读）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     _require_enabled()
     return sf.follow_status(db, current_user.id)
 

@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from backend import config_service, coupons, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +210,13 @@ def _value_for_storage(discount_type: str, value: float) -> Decimal:
 def get_coupon_settings(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return {
         "enabled": coupons.enabled(db),
         "reserve_hours": coupons.reserve_hours(db),
@@ -223,9 +230,15 @@ def update_coupon_settings(
     request: CouponSettingsRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """预订超时清理时限（总开关 2026-10-21 摘面板：request.enabled 仅为兼容
     旧前端保留、不再落库——开关改走 env COUPON_ENABLED，缺省=开）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     values = {}
     if request.reserve_hours is not None:
         values[coupons.CONFIG_RESERVE_HOURS] = str(int(request.reserve_hours))
@@ -293,8 +306,14 @@ def list_coupon_usages(
     coupon_id: Optional[int] = None,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """最近的核销记录（跨券）—— 同步 `def` 路由由 FastAPI 丢线程池执行"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return coupon_usages_payload(db, limit=limit, coupon_id=coupon_id)
 
 
@@ -304,8 +323,14 @@ def list_coupon_usages_by_code(
     limit: int = 100,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单张券的核销记录（与跨券口径共用同一段查询）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return coupon_usages_payload(db, limit=limit, coupon_id=coupon_id)
 
 
@@ -320,6 +345,7 @@ def list_coupons(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """优惠券列表（带额度分布与归属服）
 
@@ -327,6 +353,11 @@ def list_coupons(
     券超过 500 张时旧券永远翻不到、前端分页也被 total 误导。
     offset 默认为 0，老调用方行为不变。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     limit = max(1, min(int(limit or 200), 500))
     offset = max(0, int(offset or 0))
     query = db.query(models.CouponCode)

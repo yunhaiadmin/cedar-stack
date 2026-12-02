@@ -31,7 +31,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -41,6 +41,7 @@ from backend import coupons, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.db_retry import commit_with_retry
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -415,11 +416,17 @@ def list_recent_refunds(
     limit: int = 20,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """最近的退款 / 关单记录（带原因）——对账与客服复盘用
 
     订单列表里只有状态标签，说不清「为什么退的」；这里把原因和时间一并给出。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     limit = max(1, min(int(limit or 20), 100))
     rows: list[tuple[object, str]] = []
     for model, kind in ((models.SubscriptionOrder, "subscription"),):

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -26,6 +26,7 @@ from backend import models, sub_accounts, traffic_quota
 from backend.api.user import get_current_user
 from backend.database import get_db
 from backend.ratelimit import check_rate_limit
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,12 @@ class TimeExchangeRequest(BaseModel):
 
 @traffic_router.get("/traffic")
 def get_traffic(current_user: models.WebUser = Depends(get_current_user),
-                db: Session = Depends(get_db)):
+                db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend import wallet as wallet_service
 
     summary = traffic_quota.usage_summary(db, current_user.id)

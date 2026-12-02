@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from backend import config_service, models
 from backend.api.admin_core import admin_router, get_current_admin, _audit
 from backend.database import get_db
+from backend import go_biz
 
 
 # ==================== 配置（机器人） ====================
@@ -76,8 +77,14 @@ WELFARE_CONFIG_KEYS = {
 def welfare_config_get(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取配置（机器人键）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     result = {}
     for key, default in WELFARE_CONFIG_KEYS.items():
         cfg = db.query(models.SystemConfig).filter(models.SystemConfig.key == key).first()
@@ -90,8 +97,14 @@ def welfare_config_set(
     data: dict,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存配置（数值/开关键按 config_schema 校验，非法 400；空字符串=未设置，回退默认值）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="配置必须是对象")
     # 配置瘦身第 4 批 4-4：白名单过滤保留在端点层（未知键静默忽略，行为不变），

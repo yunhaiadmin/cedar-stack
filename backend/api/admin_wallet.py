@@ -19,7 +19,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ from backend import models
 from backend import wallet as wallet_service
 from backend.api.admin_core import _audit, admin_router, get_current_admin
 from backend.database import get_db
+from backend import go_biz
 
 
 def _user_or_404(db: Session, user_id: int) -> models.WebUser:
@@ -42,8 +43,14 @@ def wallet_admin_balance(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """查某用户钱包余额 + 最近 20 条流水。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     user = _user_or_404(db, user_id)
     rows, total = wallet_service.ledger_query(
         db, user_id=user_id, page=1, page_size=20)
@@ -106,8 +113,14 @@ def wallet_admin_ledger(
     page_size: int = 20,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """全站钱包流水查询（时间筛选为 ISO 字符串，可空）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     q = db.query(models.WalletLedger)
     if user_id is not None:
         q = q.filter(models.WalletLedger.user_id == user_id)
@@ -151,7 +164,13 @@ def wallet_admin_ledger(
 def wallet_admin_get_settings(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     config = wallet_service.wallet_config(db)
     return {"settings": {
         key: ("true" if value else "false") if isinstance(value, bool)
@@ -169,8 +188,14 @@ def wallet_admin_update_settings(
     request: WalletSettingsRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """保存钱包配置：只认 11 个钱包键，未知键 400（不静默吞，防写错键名）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend import config_service
 
     allowed = set(wallet_service.WALLET_CONFIG_DEFAULTS)
@@ -197,12 +222,18 @@ def wallet_rebate_reversals(
     limit: int = 50,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """钱包时代返利撤回欠账：订单退款时邀请人余额不足、返利没扣回来
     的计提行（status=credited 且 reversal_owed=True），以及已扣回
     的（status=reversed）。与积分时代的 RebateReversalDebt 分开记账、
     不混账；金额是美元（Decimal），不在 Integer 的旧表里存分。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend import invite_rebate as _invite_rebate
 
     limit = max(1, min(int(limit or 50), 200))
