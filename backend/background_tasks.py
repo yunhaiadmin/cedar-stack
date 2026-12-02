@@ -213,6 +213,39 @@ def dynamic_library_in_scheduler_enabled() -> bool:
     return _env_flag("DYNAMIC_LIBRARY_IN_SCHEDULER")
 
 
+def reminders_in_scheduler_enabled() -> bool:
+    """调度器是否拉起订阅到期提醒调度（REMINDERS_IN_SCHEDULER，默认开）。
+
+    Go 迁移灰度 G10 切换闸：关＝本进程不再拉起 Python 提醒线
+    （到期提醒＋券预订清理＋自动续费同一条调度线，改由 Go biz
+    任务角色按同一口径执行）；提醒本体的业务配置不动。
+    """
+    return _env_flag("REMINDERS_IN_SCHEDULER")
+
+
+def tg_bot_poller_in_scheduler_enabled() -> bool:
+    """调度器是否拉起 TG Bot 轮询器（TG_BOT_POLLER_IN_SCHEDULER，默认开）。
+
+    Go 迁移灰度 G10 切换闸：关＝本进程不再拉起 Python TG Bot
+    长轮询（改由 Go biz 任务角色接管）；update offset 两边同存
+    system_configs.tg_bot_update_offset，切换不断档。本体「未配置
+    Bot Token 则跳过」是配置存在性检查、不是停法，不在本闸范围。
+    """
+    return _env_flag("TG_BOT_POLLER_IN_SCHEDULER")
+
+
+def plugins_host_in_scheduler_enabled() -> bool:
+    """调度器是否拉起插件宿主（PLUGINS_HOST_IN_SCHEDULER，默认开）。
+
+    Go 迁移灰度 G10 切换闸：关＝调度器不再在本进程装配插件宿主
+    （内置插件登记/装载/插件调度改由 Go biz 任务角色接管）。
+    本闸只管注册表这条启动线；main.py lifespan 在单体进程里的
+    bootstrap 调用是另一处装配点（生产 api 角色下 start_tasks
+    为假、不起插件调度），不在本闸范围。
+    """
+    return _env_flag("PLUGINS_HOST_IN_SCHEDULER")
+
+
 def _start_probe():
     if not probe_worker_in_scheduler_enabled():
         logger.info("媒体信息探测 worker 已被调度闸关闭"
@@ -262,6 +295,10 @@ def _start_refresh_person():
 
 
 def _start_reminders():
+    if not reminders_in_scheduler_enabled():
+        logger.info("订阅到期提醒调度已被调度闸关闭"
+                    "（REMINDERS_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend import reminders
     return reminders.start_reminder_scheduler()
 
@@ -290,6 +327,10 @@ def _start_dynamic_library():
 
 
 def _start_tg_poller():
+    if not tg_bot_poller_in_scheduler_enabled():
+        logger.info("TG Bot 轮询器已被调度闸关闭"
+                    "（TG_BOT_POLLER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.tg_bot.scheduler import start_tg_bot_poller
     return start_tg_bot_poller()
 
@@ -378,6 +419,10 @@ def _start_cover_rotation():
 
 
 def _start_plugins():
+    if not plugins_host_in_scheduler_enabled():
+        logger.info("插件宿主已被调度闸关闭"
+                    "（PLUGINS_HOST_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.plugins.host import host as plugin_host
     plugin_host.bootstrap(start_tasks=True)
     return True
