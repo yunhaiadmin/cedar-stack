@@ -121,13 +121,19 @@ async def get_messages(
     unread_only: bool = False,
     limit: int = 50,
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """获取站内消息列表
 
     ``limit`` 收口到 1..200：这是用户可控的查询参数，不夹一下就能一次把
     整个收件箱拉走（消息中心自己没有翻页，所以给了上限也不会有人取不到旧消息）。
     """
+    # Go biz 灰度·通知分面（DV-87 接线）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="notify")
+    if _fwd is not None:
+        return _fwd
     notification_service = get_notification_service()
 
     messages = await notification_service.get_messages(
@@ -160,9 +166,15 @@ async def get_messages(
 @user_router.get("/messages/unread-count", response_model=UnreadCountResponse)
 async def get_unread_count(
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """获取未读消息数量"""
+    # Go biz 灰度·通知分面（DV-87 接线）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="notify")
+    if _fwd is not None:
+        return _fwd
     notification_service = get_notification_service()
 
     count = await notification_service.get_unread_count(
@@ -177,9 +189,15 @@ async def get_unread_count(
 async def mark_message_read(
     message_id: int,
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """标记消息为已读"""
+    # Go biz 灰度·通知分面（DV-87 接线）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="notify")
+    if _fwd is not None:
+        return _fwd
     notification_service = get_notification_service()
 
     success = await notification_service.mark_as_read(
@@ -200,9 +218,15 @@ async def mark_message_read(
 @user_router.post("/messages/read-all")
 async def mark_all_read(
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """标记所有消息为已读（批量 UPDATE 下放线程池，实时推送仍 await）"""
+    # Go biz 灰度·通知分面（DV-87 接线）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="notify")
+    if _fwd is not None:
+        return _fwd
     user_id = current_user.id
 
     def _mark_all() -> None:
