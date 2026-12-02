@@ -167,3 +167,24 @@ def ensure_supervisor() -> None:
         _supervisor = threading.Thread(target=_supervise_loop, name="worker-supervisor",
                                        daemon=True)
         _supervisor.start()
+
+
+def stop_supervisor(timeout: float = 5.0) -> None:
+    """停掉监督线程（仅测试隔离用，生产无调用点）。
+
+    supervise_once() 的单测必须独占重启权：后台循环每 30 秒也会调
+    supervise_once()，且是模块全局常驻线程（全量套件里前面用例起过后
+    一直活着）。若它的 tick 恰好落在用例手动制造的死亡窗口内，同一
+    线程会被重启两次、restarts 计数变成 2（全量冒烟 #1310 同类时序红
+    过，#601 的 CI 也是这么红的）。停掉循环后，用例内的 supervise_once()
+    是唯一重启者。probe_worker.start() 会按需重建（ensure_supervisor
+    幂等），不影响别的用例。
+    """
+    global _supervisor
+    _supervisor_stop.set()
+    sup = _supervisor
+    if sup is not None:
+        sup.join(timeout=timeout)
+    with _lock:
+        if _supervisor is sup:
+            _supervisor = None
