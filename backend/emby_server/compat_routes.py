@@ -100,6 +100,18 @@ def _maybe_go_proto_writes(request, user, db=None):
     return _go_proto.maybe_forward_writes(request, user, db)
 
 
+def _maybe_go_proto_auth(request, user, db=None):
+    """Go proto 灰度·鉴权片拦截（迁移第 5 步灰度接线 G7）：本文件
+    挂点只有 Sessions/Logout（令牌吊销）——判定两段式（全量段/
+    白名单段，按当前用户 id），转发不回落（命中后传输失败/5xx
+    回 502 不重跑本地吊销），见 go_proto 头注鉴权片条目。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_auth(request, db, user=user)
+
+
 # ==================== 进度上报的写库节流（v2.14.0）====================
 # 客户端每 10s 上报一次进度（暂停、卡顿的客户端也会照报），多路并发播放时每次都 commit
 # 会让 SQLite 写锁排队。策略：拖动（位置跳变）与暂停切换必须立刻落库，其余上报在
@@ -1236,6 +1248,10 @@ def system_endpoint(user: models.WebUser = Depends(get_emby_user),
 @emby_router.post("/Sessions/Logout")
 def sessions_logout(request: Request, user: models.WebUser = Depends(get_emby_user),
                     db: Session = Depends(get_db)):
+    # Go proto 灰度·auth 片（G7）：命中 → Go 吊销（不回落），未命中 → 本地吊销
+    _fwd = _maybe_go_proto_auth(request, user, db)
+    if _fwd is not None:
+        return _fwd
     resolved = resolve_token(db, request)
     if resolved:
         resolved[1].is_revoked = True

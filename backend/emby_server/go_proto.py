@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3＋G4＋G5，
-2026-12-02）。
+"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3＋G4＋G5
+＋G7，2026-12-02）。
 
 分工与边界（迁移定格纪律，与第 1 步 go_relay、第 2 步 go_readapi
 同一套 ops 形态）：
@@ -78,9 +78,26 @@
   以黏性规则兜底的形态：带键重请求恒与上报面同侧，新会话首
   请求无键可黏、双侧同表同构（S5 对拍已证）。
 
+- 鉴权片（auth，G7 起）：拦截点在 ``authenticate_by_name``
+  顶部与 ``sessions_logout`` 顶部（protocol-spec §10 第 3 条
+  定版）。签发非幂等（每次登录新建令牌行），回落规则全片最
+  严（protocol-spec §5 定版）：**不回落、不设比例**，只走白
+  名单→全量两段——auth 片有效比例 >= 100 即全量段（整端点
+  切换），其余为白名单段（按 user_id 命中白名单才走 Go），
+  比例 1–99 无任何效果。判定命中后转发永不回 None：任何传
+  输失败/Go 5xx 一律回 502 待客户端重试登录（旧令牌不受影
+  响），防 Python 重跑签发造成双签；唯一例外是派发前「体未
+  缓存不可转发」的防丢体护栏（未派发、无双签可能，留本地）。
+  登录前无已鉴权用户：白名单段按已缓存 body 的 Username 查
+  名得 user_id（与登录本体同口径），解析/查名失败恒留
+  Python；Logout 在鉴权依赖之后、user 已知，按其 id 判定。
+  Go 侧 S6 已把登录编排（限流/失败锁定/查名/签发/日志）逐项
+  同序复刻，转发不绕过这几道防线；账号→侧的映射由用户名查
+  名确定性决定，同一账号的尝试恒同侧。
+
 已挂拦截点的片：``static``/``reads``（G2）、``writes``（G3）、
-``session``（G4）、``playback``（G5）；其余两片（auth/stream）
-只留键与判定结构、**不挂任何拦截点**，留待 G6/G7：
+``session``（G4）、``playback``（G5）、``auth``（G7）；其余
+一片（stream）只留键与判定结构、**不挂任何拦截点**，留待 G6：
 
 - ``static``（第 5 步 S1 静态面）：无用户维度，按**逻辑路径**
   分桶（与 Go 侧 ``gray.go`` 的 ``AllowsPath`` 同口径）：逻辑
@@ -144,8 +161,9 @@ SLICES = ("static", "reads", "writes", "session", "playback",
           "auth", "stream")
 
 #: 已挂拦截点的片（G2: static/reads；G3: +writes；G4: +session；
-#: G5: +playback）。
-WIRED_SLICES = ("static", "reads", "writes", "session", "playback")
+#: G5: +playback；G7: +auth）。
+WIRED_SLICES = ("static", "reads", "writes", "session", "playback",
+                "auth")
 
 
 def _slice_percent_key(slice_):
@@ -157,6 +175,7 @@ KEY_GO_PROTO_PERCENT_READS = _slice_percent_key("reads")
 KEY_GO_PROTO_PERCENT_WRITES = _slice_percent_key("writes")
 KEY_GO_PROTO_PERCENT_SESSION = _slice_percent_key("session")
 KEY_GO_PROTO_PERCENT_PLAYBACK = _slice_percent_key("playback")
+KEY_GO_PROTO_PERCENT_AUTH = _slice_percent_key("auth")
 
 GO_PROTO_PERCENT_DEFAULT = 0
 GO_PROTO_BASE_URL_DEFAULT = "http://aetrix-go-proto:18083"
@@ -179,6 +198,11 @@ DESCRIPTIONS = {
     KEY_GO_PROTO_PERCENT_PLAYBACK: (
         "Go 协议面播放片比例（0–100，按用户稳定分桶，覆盖全局；"
         "请求带 PlaySessionId 时改按会话片黏性判定）"),
+    KEY_GO_PROTO_PERCENT_AUTH: (
+        "Go 协议面鉴权片两段开关（不设比例分桶：>=100＝全量段"
+        "整端点切换，其余＝白名单段按用户 id 命中才走 Go；"
+        "1–99 无效果；未配时按全局比例继承，停在白名单段须"
+        "显式配 0）"),
     KEY_GO_PROTO_ALLOWLIST: (
         "Go 协议面灰度用户白名单（逗号分隔的站内用户 id，"
         "命中即走 Go；仅用户片判定用）"),
@@ -426,6 +450,87 @@ def go_proto_playback_route(db=None, *, user_id=None, session_key=None):
                 go_proto_base_url(db))
     except Exception:  # noqa: BLE001 — 判定异常按关处理
         return False, GO_PROTO_BASE_URL_DEFAULT
+
+
+def pick_go_proto_auth(db=None, *, user_id=None):
+    """auth 片判定：本次登录/登出是否交给 Go proto。
+
+    两段式（protocol-spec §5 定版、设计稿 §1.2 auth 行）：本片
+    **不设比例分桶**——总开关关 → False；auth 片有效比例
+    >= 100 → 全量段 True（整端点切换）；其余为白名单段：
+    user_id 命中 ``go_proto_allowlist`` 才 True，user_id 缺失
+    （登录前用户名解析/查名失败、未知用户名）恒 False。
+    **percent_auth 取 1–99 无任何效果**（与其它片不同：比例
+    在本片只是两段开关——白名单段/全量段）。有效比例沿本模
+    块通例（片键优先、未配继承全局）：全局已 100 而要把 auth
+    停在白名单段，须显式配 ``go_proto_percent_auth=0``。
+    """
+    if not go_proto_enabled(db):
+        return False
+    if go_proto_percent(db, "auth") >= 100:
+        return True
+    if user_id is None:
+        return False
+    return user_id in _id_allowlist(db)
+
+
+def go_proto_auth_route(db=None, *, user_id=None):
+    """auth 片一站式判定：返回 (是否走 Go, base_url)。
+
+    读失败一律 (False, 默认址)，等价于开关关。
+    """
+    try:
+        return (pick_go_proto_auth(db, user_id=user_id),
+                go_proto_base_url(db))
+    except Exception:  # noqa: BLE001 — 判定异常按关处理
+        return False, GO_PROTO_BASE_URL_DEFAULT
+
+
+def _auth_username_from_body(request):
+    """从已缓存的请求体取登录用户名（body 的 ``Username``）。
+
+    只读 Starlette 已缓存的 body——``authenticate_by_name``
+    的体由 FastAPI ``Body(...)`` 在 handler 前解析、必然已
+    缓存；本函数绝不触发读流：直调用例的 Request 没有
+    receive 通道，读流必抛 RuntimeError（G5 教训），缓存
+    不在就按取不到处理。取不到/非 JSON/字段非串 → None。
+    """
+    body = getattr(request, "_body", None)
+    if not body:
+        return None
+    try:
+        import json
+
+        data = json.loads(body)
+    except Exception:  # noqa: BLE001 — 体非 JSON 按取不到处理
+        return None
+    if isinstance(data, dict):
+        value = data.get("Username")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _auth_user_id_for_username(db, username):
+    """按登录本体同口径只读查 user_id：``emby_username`` 或
+    ``username`` 命中同一行（与 ``api.authenticate_by_name``
+    的查名条件逐字一致）。仅供 auth 片白名单段判定；查不到
+    /异常 → None（留 Python，未知用户名在白名单段永不进
+    Go）。"""
+    name = (username or "").strip()
+    if db is None or not name:
+        return None
+    try:
+        from sqlalchemy import or_
+
+        from backend import models
+
+        row = db.query(models.WebUser.id).filter(
+            or_(models.WebUser.emby_username == name,
+                models.WebUser.username == name)).first()
+        return row[0] if row else None
+    except Exception:  # noqa: BLE001 — 查名失败留 Python
+        return None
 
 
 def config_payload(db=None):
@@ -765,6 +870,91 @@ def forward_proto_writes(request, *, base_url=None, client=None,
                              headers=passthrough)
 
 
+def forward_proto_auth(request, *, base_url=None, client=None):
+    """把一次鉴权面请求转交 Go proto（auth 片专用·无回落）。
+
+    返回值只有两种（与读片二态/写片三态都不同，protocol-spec
+    §5 定版）：
+
+    - StreamingResponse：2xx/3xx/4xx 原样透传（4xx 权威，含
+      登录失败 401——回落只会再算一遍同样的错）；
+    - 502 JSONResponse：**任何**传输失败（含连接没建起来）、
+      本地构造失败、Go 5xx 一律按已派发结果未知打点回 502，
+      永不回 None 让 Python 重跑签发——签发非幂等，静默重跑
+      会多发令牌行（双签）；客户端可重试登录、旧令牌不受
+      影响（设计稿 §6 G7 行口径）。
+
+    唯一例外（派发前留本地）：请求体未缓存不可转发时回 None
+    ——请求根本没离开本进程，不存在双签可能，与写片防丢体
+    护栏同口径。
+    """
+    import httpx
+    from starlette.responses import StreamingResponse
+
+    ok_body, body = _forward_body(request)
+    if not ok_body:
+        # 体没读到就没派发：留 Python（与读/写片同口径）。
+        _count("fallback_transport")
+        logger.warning(
+            "go_proto outcome=fallback reason=unreadable_body "
+            "slice=auth path=%s", _request_target(request)[0])
+        return None
+    base = (base_url or GO_PROTO_BASE_URL_DEFAULT).rstrip("/")
+    path, query = _request_target(request)
+    url = base + path + (("?" + query) if query else "")
+    client = client or _get_client()
+    try:
+        req = client.build_request(request.method or "POST", url,
+                                   headers=_forward_headers(request),
+                                   content=body)
+        resp = client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        # 无回落：连接失败也按结果未知处置——明确失败好过静默
+        # 回 Python 重签（双签），客户端重试即可恢复。
+        _count("dispatched_unknown")
+        logger.warning(
+            "go_proto outcome=dispatched_unknown reason=transport "
+            "slice=auth path=%s: %s", path, type(exc).__name__)
+        return _unknown_outcome_response()
+    if resp.status_code >= 500:
+        _count("dispatched_unknown")
+        logger.warning(
+            "go_proto outcome=dispatched_unknown reason=upstream_5xx "
+            "slice=auth path=%s status=%s",
+            path, resp.status_code)
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 — 关响应失败不外抛
+            pass
+        return _unknown_outcome_response()
+    passthrough = {}
+    for name in _PASSTHROUGH_HEADERS:
+        value = resp.headers.get(name)
+        if value:
+            passthrough[name] = value
+
+    def _body():
+        try:
+            yield from resp.iter_bytes(256 * 1024)
+        except httpx.TransportError as exc:
+            # 响应头已发出：只结束本流（与读/写片同口径）。
+            logger.warning(
+                "go_proto outcome=stream_aborted slice=auth "
+                "path=%s: %s", path, type(exc).__name__)
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001 — 关响应失败不外抛
+                pass
+
+    _count("hit")
+    logger.info(
+        "go_proto outcome=hit slice=auth status=%s path=%s",
+        resp.status_code, path)
+    return StreamingResponse(_body(), status_code=resp.status_code,
+                             headers=passthrough)
+
+
 # ---------------------------------------------------------------------------
 # 拦截点一站式入口（handler 顶部、鉴权依赖之后调用）
 # ---------------------------------------------------------------------------
@@ -933,3 +1123,39 @@ def maybe_forward_playback(request, user, db):
     if not ok:
         return None
     return forward_proto(request, base_url=base, slice_="playback")
+
+
+def maybe_forward_auth(request, db=None, *, user=None):
+    """auth 片拦截入口（G7）：命中灰度 → 返回 Go 的响应（或
+    Go 不可用时的 502）；未命中 → 返回 None，调用方走本地
+    现行签发/吊销（与开关关时逐字一致）。
+
+    两个挂点共用本入口：
+
+    - ``authenticate_by_name`` 顶部（user 不传）：登录前无已
+      鉴权用户——全量段与 user 无关直接判定；白名单段按已
+      缓存 body 的 Username 查名得 user_id 再判定，解析/查
+      名失败恒留 Python（未知用户名永不进 Go）。
+    - ``sessions_logout`` 顶部（user 为鉴权依赖给出的当前
+      用户）：按其 id 判定（全量段同样与 id 无关）。
+
+    转发走 auth 专用无回落口径（forward_proto_auth）：命中
+    后永不回 None 让 Python 重跑签发，防双签（唯一例外是
+    派发前体不可转发的护栏）。db 为 None 时自开短会话做判
+    定与查名，与 static 片同法。
+    """
+    if request is None:
+        return None
+    user_id = getattr(user, "id", None) if user is not None else None
+    with _config_session(db) as session:
+        if not go_proto_enabled(session):
+            # 总开关关先短路：不查名、不判定，与开关关时逐字一致
+            # （登录热路径不许多一次查名查询）。
+            return None
+        if user is None and user_id is None:
+            user_id = _auth_user_id_for_username(
+                session, _auth_username_from_body(request))
+        ok, base = go_proto_auth_route(session, user_id=user_id)
+    if not ok:
+        return None
+    return forward_proto_auth(request, base_url=base)
