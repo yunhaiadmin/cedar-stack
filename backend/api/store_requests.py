@@ -41,11 +41,11 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend import media_seek, models, subscriptions
+from backend import go_biz, media_seek, models, subscriptions
 from backend.api.admin_core import get_current_admin
 from backend.api.user import get_current_user
 from backend.database import get_db
@@ -221,6 +221,7 @@ def post_request(
     body: RequestIn,
     user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> RequestRecord:
     """登记写口已下线（410 Gone）：求片登记合并到许愿池。
 
@@ -231,6 +232,11 @@ def post_request(
     （先于下线响应判定），其余一律显式 410，不假装登记成功。
     读口（我的列表/榜单）与入库联动不受影响。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     require_store_member(db, user)
     raise HTTPException(
         status_code=410,
@@ -242,11 +248,17 @@ def post_request(
 def get_my_requests(
     user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> RequestListResponse:
     """会员自己的求片：创建的 + 附议过的（tmdb 绑定行），含已入库态。
 
     读时同步：处理中的行若已入库当场翻 completed，列表即看到已入库。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     require_store_member(db, user)
     voted_stmt = (
         select(models.MovieRequestVote.request_id)
@@ -289,11 +301,17 @@ def get_my_requests(
 def get_board(
     user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> RequestListResponse:
     """会员可见求片榜：处理中的行按加权附议和排榜（Step 1；原始人数另列）。
 
     读时同步会把已入库的行翻出榜单（它们不再是“求片”，应去想看）。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     require_store_member(db, user)
     rows = (
         db.query(models.MovieRequest)
@@ -334,12 +352,18 @@ def get_board(
 def get_admin_requests(
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> RequestListResponse:
     """管理端可见全部登记：含已入库 / 已拒绝 / 已撤回，按加权附议和排。
 
     只读：改状态（批准/拒绝/标记已入库）走既有 MediaSeek 入口，
     本模块不开写入口。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     rows = (
         db.query(models.MovieRequest)
         .filter(

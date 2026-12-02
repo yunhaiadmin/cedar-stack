@@ -27,12 +27,12 @@ import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models, realms
+from backend import go_biz, models, realms
 from backend import servers as registry
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import SessionLocal, get_db
@@ -115,12 +115,18 @@ def _missing_required(kind: str, url: str, config: dict) -> Optional[str]:
 
 @router.get("")
 def list_servers(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db),
-                      realm_id: Optional[int] = None):
+                      realm_id: Optional[int] = None,
+                      request: Request = None):
     """服务器清单（按服；``realm_id=0`` 看全部服）
 
     ``ea`` / ``emby`` 这两类属于某个服（一个服一个入口）；MoviePilot / qBittorrent
     是内容自动化，多服可以共用，所以“全部服”视图里它们也一并列出。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     # EA / Emby 按归属服；MoviePilot / qB 共用的（realm_id 为空）在每个服里都列出
     rows = (registry.realm_scope(db.query(models.RemoteServer), scope_id)
@@ -213,6 +219,7 @@ async def emby_overview(
     db: Session = Depends(get_db),
     realm_id: Optional[int] = None,
     live: bool = False,
+    request: Request = None,
 ):
     """**Emby 总览**：一行一台出流入口（EA / 已有 Emby），把散落各处的事实汇到一页
 
@@ -225,6 +232,11 @@ async def emby_overview(
     （``GET /api/admin/nodes/me``，节点签名鉴权，见 backend/node_auth.py）并重拉一次当前出流 EA 的挂载体检；
     默认只读已落库的结论，避免打开页面就被慢节点拖住。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     def load() -> tuple[Optional[int], list, list, list, list]:
         """读范围 / 服清单 / 入口清单，并把要探测的目标取成纯值（同步；下放线程池）
 
@@ -469,8 +481,14 @@ async def _probe_identities(
 
 
 @router.get("/summary")
-def servers_summary(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db)):
+def servers_summary(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db),
+                      request: Request = None):
     """只有统计结果：给「数据概览」的信息展示卡用"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     return registry.summary(db)
 
 
@@ -479,7 +497,13 @@ async def create_server(
     payload: ServerPayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     kind = _check_kind(payload.kind)
     url = _check_url(payload.url)
     name = payload.name.strip()
@@ -529,7 +553,13 @@ async def update_server(
     payload: ServerPayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     kind = _check_kind(payload.kind)
     url = _check_url(payload.url)
     name = payload.name.strip()
@@ -603,7 +633,13 @@ async def test_unsaved(
     payload: ProbePayload,
     _: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     kind = _check_kind(payload.kind)
     url = _check_url(payload.url)
     config = await run_in_threadpool(
@@ -619,7 +655,13 @@ async def test_server(
     server_id: int,
     _: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     server = await run_in_threadpool(registry.get_server, db, server_id)
     if not server:
         raise HTTPException(404, "服务器不存在")
@@ -631,11 +673,17 @@ async def activate_server(
     server_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """设为该类型的「当前使用」
 
     激活前会**重新体检一次**：面板不能拿一份几小时前的结论去切换全站入口。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     admin_id = admin.id          # 纯值：下面有提交，之后再读 ORM 属性会在事件循环上回查
 
     def load() -> tuple[Optional[models.RemoteServer], str, str, Optional[int]]:
@@ -691,7 +739,13 @@ def toggle_server(
     server_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     server = registry.get_server(db, server_id)
     if not server:
         raise HTTPException(404, "服务器不存在")
@@ -713,7 +767,13 @@ def delete_server(
     server_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     server = registry.get_server(db, server_id)
     if not server:
         raise HTTPException(404, "服务器不存在")
@@ -756,8 +816,14 @@ async def get_server_rclone_conf(
     server_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """这台 EA 的 rclone.conf：只返 remote 名，**不返明文**"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     server = _ea_server_or_404(db, server_id)
     path = mount_rclone.conf_path_for_server(server.id)
     text = await run_in_threadpool(mount_rclone.read_rclone_conf, path)
@@ -781,8 +847,14 @@ async def save_server_rclone_conf(
     req: RcloneConfPayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """保存这台 EA 的 rclone.conf（整份替换，写到 ``rclone-<id>.conf``，权限 600）"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     server = _ea_server_or_404(db, server_id)
     path = mount_rclone.conf_path_for_server(server.id)
     try:
@@ -801,8 +873,14 @@ async def save_server_rclone_conf(
 async def refresh_mount_health_now(
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """手动重拉一次当前服的「EA 视角的挂载体检」（服务器页的「EA 体检」按钮）"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     admin_id = admin.id          # 纯值：下面有提交，之后再读 ORM 属性会在事件循环上回查
 
     def current_ea() -> Optional[dict]:
@@ -846,6 +924,7 @@ def server_ops_snapshot(
     db: Session = Depends(get_db),
     include_unassigned: bool = False,
     runs_limit: int = server_ops.DEFAULT_RUNS,
+    request: Request = None,
 ):
     """这台节点的媒体运维快照（整服扫描历史 + 扫描任务 + 刮削补全 + 内容转交）
 
@@ -853,6 +932,11 @@ def server_ops_snapshot(
     ``include_unassigned=true`` 把同服里还没分配节点的库也算进来（默认不算——
     那些库由面板扫，不属于这台节点）。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     server = _ops_server(db, server_id)
     snapshot = server_ops.ops_snapshot(
         db, server, include_unassigned=include_unassigned, runs_limit=runs_limit)
@@ -875,6 +959,7 @@ async def server_ops_scan(
     req: Optional[ServerOpsScanRequest] = None,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """一键把这台节点负责的库推入扫描队列（扫描 → 入库 → 刮削流水线）
 
@@ -882,6 +967,11 @@ async def server_ops_scan(
     （只有那台机器碰得到文件），已在队列 / 正在扫的不重复推。所以这里不新建
     任何执行路径，只是把「按库点」换成「按节点点」。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     include_unassigned = bool(req.include_unassigned) if req is not None else False
     admin_id = admin.id          # 纯值：下面有提交，之后再读 ORM 属性会在事件循环上回查
 

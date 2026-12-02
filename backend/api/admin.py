@@ -26,13 +26,13 @@ import re
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
-from backend import config_service, media_seek, models, realms, register_channel
+from backend import config_service, go_biz, media_seek, models, realms, register_channel
 from backend import qbittorrent
 from backend import servers
 from backend.database import get_db
@@ -968,6 +968,7 @@ def get_media_seeks(
     order: Optional[str] = None,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """求片清单（可按归属服筛选；``realm_id=0`` = 全部服）
 
@@ -976,6 +977,11 @@ def get_media_seeks(
 
     v2：``order=hot`` 按附议数降序（热度排序），否则按提交时间降序。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     query = realms.scope_inclusive(db.query(models.MovieRequest),
                                    models.MovieRequest.realm_id, scope_id)
@@ -1070,8 +1076,14 @@ def get_media_seek_user_quota(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """某用户的求片月度额度（管理后台审核时查看：公益/付费区分）"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     user = db.query(models.WebUser).filter(models.WebUser.id == user_id).first()
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
@@ -1116,12 +1128,18 @@ async def push_media_seek(
     payload: MediaSeekPushRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """把一条求片交给 MoviePilot（订阅）或 qBittorrent（加种）
 
     以前求片只能改状态，批了之后得管理员自己去别处搜片子——这个端点把那一步接上。
     失败原因（连不上 / 凭据不对 / 没填链接）原样回给面板，不假装成功。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     # 取求片：同步查询下放线程池（这个端点还要 await 外部推送，必须是 async def）
     media_request = await run_in_threadpool(_load_movie_request_sync, db, request_id)
 
@@ -1253,12 +1271,18 @@ async def update_media_seek(
     request: MediaSeekUpdateRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """审核求片：批准 / 拒绝（拒绝必须写理由，用户会收到这条说明）
 
     「已入库」不再走这个入口（以前 completed 只是改个状态，面板无从知道片到底有没有进库）：
     入库后标记请用 ``POST /media-seek/{id}/mark-in-library``，它会先确认片真的在媒体库里。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
     # 校验在 _review_media_seek_sync 里（与落库同一段；单测直接打那个函数）
     status_value = (request.status or "").strip()
@@ -1334,8 +1358,14 @@ async def batch_approve_media_seeks(
     payload: MediaSeekBatchApproveRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """批量批准求片：逐条守卫、逐条通知，部分失败逐条回报哪条没批上"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
     result = await run_in_threadpool(
         _batch_approve_media_seeks_sync, db, admin_id, payload.ids,
@@ -1356,8 +1386,14 @@ async def approve_all_pending_media_seeks(
     payload: MediaSeekApproveAllRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """一键批准当前范围内全部待审求片（前端带确认弹窗）；口径与批量批准一致"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
     result = await run_in_threadpool(
         _approve_all_pending_media_seeks_sync, db, admin_id, payload.realm_id,
@@ -1439,6 +1475,7 @@ async def mark_media_seek_in_library(
     payload: MediaSeekMarkRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """入库后标记已入库：先确认片真的在媒体库里（按 tmdb_id 优先、退片名匹配）
 
@@ -1447,6 +1484,11 @@ async def mark_media_seek_in_library(
     例如片换了名字入库，面板匹配不到）。以前 completed 只是纯状态改写，
     这次把它变成一条可核实的结论。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
     force = bool(payload.force)
 
