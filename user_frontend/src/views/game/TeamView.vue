@@ -187,33 +187,41 @@
             你由团长 @{{ team?.owner_username || '—' }} 创建，订阅与流量按团队套餐计算；如需退出请联系团长。
           </p>
 
+          <!-- 工具栏照友站 f30/f33：第一行搜索框＋搜索钮，第二行两个半宽下拉胶囊 -->
           <div class="tm-toolbar">
-            <label class="tm-tool">
-              <select v-model="searchField" class="tm-select" :disabled="!membersEnabled" aria-label="搜索方式">
-                <option value="name">按名称</option>
-              </select>
-            </label>
-            <label class="tm-tool tm-tool--grow">
-              <input
-                v-model="qDraft"
-                type="text"
-                class="tm-input"
-                placeholder="输入成员名称"
-                aria-label="输入成员名称"
-                :disabled="!membersEnabled"
-                @keyup.enter="applySearch"
-              />
-            </label>
-            <label class="tm-tool">
-              <select v-model="statusFilter" class="tm-select" :disabled="!membersEnabled" aria-label="全部状态" @change="applySearch">
-                <option value="all">全部状态</option>
-                <option value="active">正常</option>
-                <option value="disabled">已禁用</option>
-              </select>
-            </label>
-            <button type="button" class="tm-search-btn" :disabled="!membersEnabled" @click="applySearch">
-              <Search :size="15" aria-hidden="true" />搜索
-            </button>
+            <div class="tm-toolbar__row">
+              <label class="tm-searchbox">
+                <Search :size="16" aria-hidden="true" class="tm-searchbox__icon" />
+                <input
+                  v-model="qDraft"
+                  type="text"
+                  class="tm-input tm-searchbox__input"
+                  placeholder="输入成员名称"
+                  aria-label="输入成员名称"
+                  :disabled="!membersEnabled"
+                  @keyup.enter="applySearch"
+                />
+              </label>
+              <button type="button" class="tm-search-btn" :disabled="!membersEnabled" @click="applySearch">
+                搜索
+              </button>
+            </div>
+            <div class="tm-toolbar__row">
+              <label class="tm-tool tm-tool--half">
+                <select v-model="searchField" class="tm-select tm-select--pill" :disabled="!membersEnabled" aria-label="搜索方式">
+                  <option value="name">按名称</option>
+                </select>
+                <ChevronDown :size="15" aria-hidden="true" class="tm-select__chev" />
+              </label>
+              <label class="tm-tool tm-tool--half">
+                <select v-model="statusFilter" class="tm-select tm-select--pill" :disabled="!membersEnabled" aria-label="全部状态" @change="applySearch">
+                  <option value="all">全部状态</option>
+                  <option value="active">正常</option>
+                  <option value="disabled">已禁用</option>
+                </select>
+                <ChevronDown :size="15" aria-hidden="true" class="tm-select__chev" />
+              </label>
+            </div>
           </div>
 
           <div class="tm-card tm-table-card">
@@ -224,14 +232,11 @@
               v-else-if="!membersEnabled"
               title="请先开通团队套餐"
             />
-            <AxEmptyState
-              v-else-if="familyMode && !members.length"
-              title="还没有成员账号"
-            >
-              <template #action>
-                <button type="button" class="tm-fam-empty-btn" @click="openMember">添加成员</button>
-              </template>
-            </AxEmptyState>
+            <!-- 家庭空态照友站 f33：整卡居中一行字＋卡内白钮，无图标 -->
+            <div v-else-if="familyMode && !members.length" class="tm-empty">
+              <p class="tm-empty__text">还没有成员账号</p>
+              <button type="button" class="tm-fam-empty-btn" @click="openMember">添加成员</button>
+            </div>
             <AxEmptyState
               v-else-if="!members.length"
               title="还没有成员"
@@ -489,41 +494,162 @@
       </div>
     </Teleport>
 
-    <!-- 添加成员弹窗 -->
-    <AxModal v-model="memberOpen" title="添加成员" :width="420">
-      <form class="tm-member-form" @submit.prevent="doCreateMember">
-        <p class="tm-field-label">成员用户名</p>
-        <input
-          v-model="memberForm.username"
-          type="text"
-          class="tm-input"
-          autocomplete="off"
-          placeholder="3–32 位字母、数字或下划线"
-          aria-label="成员用户名"
-        />
-        <p class="tm-field-label">成员密码</p>
-        <input
-          v-model="memberForm.password"
-          type="password"
-          class="tm-input"
-          autocomplete="new-password"
-          placeholder="至少 6 位"
-          aria-label="成员密码"
-        />
-        <p class="tm-member-note">
-          {{ familyMode
-            ? '成员账号由你创建、用上面的用户名密码登录，订阅与流量按主账号家庭套餐计算；移除成员会停用该账号。'
-            : '成员账号由你创建、用上面的用户名密码登录，订阅与流量按团队套餐计算；移除成员会停用该账号。' }}
-        </p>
-        <p v-if="memberError" class="tm-buy-error" role="alert">{{ memberError }}</p>
-      </form>
-      <template #footer>
-        <button type="button" class="tm-btn tm-btn--ghost" :disabled="memberBusy" @click="memberOpen = false">取消</button>
-        <AxButton variant="primary" :dark="themeResolved === 'dark'" :disabled="memberBusy" @click="doCreateMember">
-          {{ memberBusy ? '创建中…' : '创建成员' }}
-        </AxButton>
-      </template>
-    </AxModal>
+    <!-- 添加新成员弹窗（照友站录屏逐帧对齐：顶部锚定实色卡、淡入＋
+         极小上浮入场、纯淡出退场；遮罩按用户 2026-11-18 定版只用
+         半透暗色、不加背景模糊，见本批报告差异表） -->
+    <Teleport to="body">
+      <Transition name="tm-member">
+        <div v-if="memberOpen" class="tm-member__overlay" @click.self="closeMember">
+          <form
+            class="tm-member"
+            role="dialog"
+            aria-modal="true"
+            aria-label="添加新成员"
+            @submit.prevent="doCreateMember"
+          >
+            <div class="tm-member__head">
+              <h3 class="tm-member__title">添加新成员</h3>
+              <button type="button" class="tm-member__close" aria-label="关闭" @click="closeMember">
+                <X :size="18" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p class="tm-member__label">用户名</p>
+            <div class="tm-member__field">
+              <input
+                ref="memberNameInput"
+                v-model="memberForm.username"
+                type="text"
+                class="tm-member__input tm-member__input--pad1"
+                autocomplete="off"
+                placeholder="3-16 位字符"
+                aria-label="用户名"
+              />
+              <span class="tm-member__icons">
+                <button type="button" class="tm-member__icon-btn" aria-label="复制用户名" @click="copyText(memberForm.username)">
+                  <Copy :size="17" aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+
+            <p class="tm-member__label">初始密码</p>
+            <div class="tm-member__field">
+              <input
+                v-model="memberForm.password"
+                :type="memberPwdVisible ? 'text' : 'password'"
+                class="tm-member__input tm-member__input--pad2"
+                autocomplete="new-password"
+                placeholder="8-64 字节"
+                aria-label="初始密码"
+              />
+              <span class="tm-member__icons">
+                <button type="button" class="tm-member__icon-btn" aria-label="复制密码" @click="copyText(memberForm.password)">
+                  <Copy :size="17" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="tm-member__icon-btn"
+                  :aria-label="memberPwdVisible ? '隐藏密码' : '显示密码'"
+                  @click="memberPwdVisible = !memberPwdVisible"
+                >
+                  <EyeOff v-if="memberPwdVisible" :size="18" aria-hidden="true" />
+                  <Eye v-else :size="18" aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+
+            <div class="tm-member__label-row">
+              <p class="tm-member__label tm-member__label--row">成员有效期</p>
+              <div class="tm-member__seg" role="tablist" aria-label="成员有效期方式">
+                <button
+                  type="button"
+                  role="tab"
+                  class="tm-member__seg-item"
+                  :class="{ 'tm-member__seg-item--on': memberForm.validityMode === 'days' }"
+                  :aria-selected="memberForm.validityMode === 'days'"
+                  @click="memberForm.validityMode = 'days'"
+                >按天数</button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="tm-member__seg-item"
+                  :class="{ 'tm-member__seg-item--on': memberForm.validityMode === 'date' }"
+                  :aria-selected="memberForm.validityMode === 'date'"
+                  @click="memberForm.validityMode = 'date'"
+                >指定日期</button>
+              </div>
+            </div>
+            <template v-if="memberForm.validityMode === 'days'">
+              <div class="tm-member__field">
+                <input
+                  v-model="memberForm.days"
+                  type="number"
+                  inputmode="numeric"
+                  min="1"
+                  max="3650"
+                  class="tm-member__input"
+                  aria-label="成员有效期（天）"
+                />
+                <span class="tm-member__suffix">天</span>
+              </div>
+              <div class="tm-member__caps">
+                <button
+                  v-for="cap in VALIDITY_CAPS"
+                  :key="cap.days"
+                  type="button"
+                  class="tm-member__cap"
+                  :class="{ 'tm-member__cap--on': Number(memberForm.days) === cap.days }"
+                  @click="memberForm.days = String(cap.days)"
+                >
+                  <b>{{ cap.label }}</b><span>{{ cap.days }}天</span>
+                </button>
+              </div>
+            </template>
+            <div v-else class="tm-member__field">
+              <input
+                v-model="memberForm.date"
+                type="date"
+                class="tm-member__input"
+                aria-label="成员有效期（日期）"
+              />
+            </div>
+
+            <div class="tm-member__duo">
+              <div class="tm-member__col">
+                <p class="tm-member__label tm-member__label--col">流量额度 (GB)</p>
+                <input
+                  v-model="memberForm.quotaGb"
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step="any"
+                  class="tm-member__input"
+                  aria-label="流量额度 (GB)"
+                />
+              </div>
+              <div class="tm-member__col">
+                <p class="tm-member__label tm-member__label--col">每月重置日</p>
+                <input
+                  v-model="memberForm.resetDay"
+                  type="number"
+                  inputmode="numeric"
+                  min="1"
+                  max="28"
+                  class="tm-member__input"
+                  aria-label="每月重置日"
+                />
+              </div>
+            </div>
+
+            <p v-if="memberError" class="tm-buy-error tm-member__error" role="alert">{{ memberError }}</p>
+
+            <button type="submit" class="tm-member__create" :disabled="memberBusy">
+              {{ memberBusy ? '创建中…' : '创建成员账号' }}
+            </button>
+          </form>
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- 移除成员确认 -->
     <AxModal v-model="removeOpen" title="移除成员" :width="400">
@@ -591,10 +717,10 @@
  * （逐套餐 entitlements.concurrent_streams；下载开关为该接口
  * 顶层 download_allowed，即全局＋服策略的既有判定）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import './team-view.css'
 import '../../styles/modal-glass.css'
-import { ArrowLeft, ArrowRight, CalendarDays, Gauge, Plus, RefreshCw, Search, ShieldCheck, UserPlus, Zap } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, CalendarDays, ChevronDown, Copy, Eye, EyeOff, Gauge, Plus, RefreshCw, Search, ShieldCheck, UserPlus, X, Zap } from 'lucide-vue-next'
 import AxAccountShellGate from '@/components/ax/AxAccountShellGate.vue'
 import AxButton from '@/components/ax/AxButton.vue'
 import AxEmptyState from '@/components/ax/AxEmptyState.vue'
@@ -771,10 +897,23 @@ async function loadFamily() {
   }
 }
 
+/** 个人重置日（1–28）→ 当前个人周期结束日（下一個重置日）ISO：
+ * 与后端 traffic_quota.period_bounds 同口径（锚点 ≤28 不触月末钳制）。 */
+function nextResetDateISO(anchorDay: number): string {
+  const now = new Date()
+  const end = now.getDate() >= anchorDay
+    ? new Date(now.getFullYear(), now.getMonth() + 1, anchorDay)
+    : new Date(now.getFullYear(), now.getMonth(), anchorDay)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`
+}
+
 /** 家庭成员行 → 团队成员表行：有效期＝主账号订阅到期（全家共享）、
  * 流量＝团队总流量按子账户上限均分（与团队 member_payload 同款
  * 「配额自动计算」展示口径，实际用量走主账号共享池）；每人用量
- * 后端不分账，traffic_used_bytes 恒为 null，页面显示 '—'，不编数。 */
+ * 后端不分账，traffic_used_bytes 恒为 null，页面显示 '—'，不编数。
+ * 成员级设置（2026-12-02）优先于共享口径：设了个人有效期/额度/
+ * 重置日的成员按个人值展示。 */
 function familyMemberRows(): TeamMemberRow[] {
   const f = family.value
   if (!f) return []
@@ -789,13 +928,18 @@ function familyMemberRows(): TeamMemberRow[] {
     role: 'member',
     is_active: it.is_active,
     joined_at: it.created_at,
-    expires_at: f.expiresAt,
-    traffic_quota_bytes: quota,
+    expires_at: it.member_expires_at ?? f.expiresAt,
+    member_expires_at: it.member_expires_at,
+    member_traffic_quota_bytes: it.member_traffic_quota_bytes,
+    member_reset_day: it.member_reset_day,
+    traffic_quota_bytes: it.member_traffic_quota_bytes ?? quota,
     traffic_used_bytes: null,
     traffic_used_pct: null,
     period_start: f.periodStart ?? '',
     period_end: f.periodEnd ?? '',
-    reset_date: f.resetDate ?? '',
+    reset_date: it.member_reset_day
+      ? nextResetDateISO(it.member_reset_day)
+      : (f.resetDate ?? ''),
   }))
 }
 
@@ -916,7 +1060,10 @@ watch(buyOpen, (open) => {
   if (open) document.addEventListener('keydown', onBuyKeydown)
   else document.removeEventListener('keydown', onBuyKeydown)
 })
-onBeforeUnmount(() => document.removeEventListener('keydown', onBuyKeydown))
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onBuyKeydown)
+  document.removeEventListener('keydown', onMemberKeydown)
+})
 const buyError = ref('')
 const buying = ref(false)
 const form = ref<{ line: TeamLine; traffic_gb: number; months: number; streams: number }>({
@@ -1026,7 +1173,29 @@ async function doPurchase() {
 const memberOpen = ref(false)
 const memberBusy = ref(false)
 const memberError = ref('')
-const memberForm = ref({ username: '', password: '' })
+const memberPwdVisible = ref(false)
+const memberNameInput = ref<HTMLInputElement | null>(null)
+
+/** 有效期快捷档（照友站 f35：月度 30天 / 季度 90天 / 年度 365天） */
+const VALIDITY_CAPS = [
+  { label: '月度', days: 30 },
+  { label: '季度', days: 90 },
+  { label: '年度', days: 365 },
+] as const
+
+/** 表单默认值照友站录屏预填实值：天数 30、流量额度 300、重置日 2 */
+function freshMemberForm() {
+  return {
+    username: '',
+    password: '',
+    validityMode: 'days' as 'days' | 'date',
+    days: '30',
+    date: '',
+    quotaGb: '300',
+    resetDay: '2',
+  }
+}
+const memberForm = ref(freshMemberForm())
 
 function openMember() {
   if (familyMode.value) {
@@ -1038,27 +1207,113 @@ function openMember() {
     toast.error(`成员已达上限（${team.value?.plan_member_limit} 个子账号）`)
     return
   }
-  memberForm.value = { username: '', password: '' }
+  memberForm.value = freshMemberForm()
   memberError.value = ''
+  memberPwdVisible.value = false
   memberOpen.value = true
+  // 弹窗打开即自动聚焦用户名（友站录屏同款：光标直接落在用户名框）
+  void nextTick(() => memberNameInput.value?.focus())
+}
+
+function closeMember() {
+  if (memberBusy.value) return
+  memberOpen.value = false
+}
+
+function onMemberKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') closeMember()
+}
+watch(memberOpen, (open) => {
+  if (open) document.addEventListener('keydown', onMemberKeydown)
+  else document.removeEventListener('keydown', onMemberKeydown)
+})
+
+async function copyText(text: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success('已复制')
+  } catch {
+    toast.error('复制失败，请手动复制')
+  }
+}
+
+/** 成员表单校验（规格口径：用户名 3–16 位、密码 8–64 字节——只在
+ * 本表单层收紧；全站注册与后端服务层仍是 3–32 位 / 至少 6 位的
+ * 单口径，不因此改动，取舍见本批报告）。通过返回 null。 */
+function validateMemberForm(): string | null {
+  const f = memberForm.value
+  if (!/^[A-Za-z0-9_]{3,16}$/.test(f.username.trim())) {
+    return '用户名需为 3–16 位字母、数字或下划线'
+  }
+  const pwdBytes = new TextEncoder().encode(f.password).length
+  if (pwdBytes < 8 || pwdBytes > 64) {
+    return '密码需为 8–64 字节'
+  }
+  if (f.validityMode === 'days') {
+    const days = Number(f.days)
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      return '成员有效期天数不正确'
+    }
+  } else {
+    if (!f.date) return '请选择成员有效期日期'
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+    if (f.date <= today) return '成员有效期需为今天之后的日期'
+  }
+  if (f.quotaGb.trim() !== '') {
+    const quota = Number(f.quotaGb)
+    if (!Number.isFinite(quota) || quota < 0) return '流量额度不正确'
+  }
+  if (f.resetDay.trim() !== '') {
+    const day = Number(f.resetDay)
+    if (!Number.isInteger(day) || day < 1 || day > 28) {
+      return '每月重置日需为 1–28'
+    }
+  }
+  return null
+}
+
+/** 成员级设置入参：额度/重置日留空＝不设（不限/回落团队口径），
+ * 与后端 resolve_member_settings 的「空 = 不设」同义。 */
+function memberSettingsPayload() {
+  const f = memberForm.value
+  return {
+    ...(f.validityMode === 'days'
+      ? { valid_days: Number(f.days) }
+      : { valid_until: f.date }),
+    ...(f.quotaGb.trim() !== ''
+      ? { traffic_quota_gb: Number(f.quotaGb) }
+      : {}),
+    ...(f.resetDay.trim() !== '' ? { reset_day: Number(f.resetDay) } : {}),
+  }
 }
 
 async function doCreateMember() {
   if (memberBusy.value) return
+  const invalid = validateMemberForm()
+  if (invalid) {
+    memberError.value = invalid
+    return
+  }
   memberBusy.value = true
   memberError.value = ''
   try {
+    const settings = memberSettingsPayload()
     if (familyMode.value) {
       // 家庭成员走家庭子账号口（与团队成员口同为用户名+密码创建，
       // 但名额与归属算家庭侧，不占团队 plan_member_limit）
       await subAccountsApi.create({
         username: memberForm.value.username.trim(),
         password: memberForm.value.password,
+        ...settings,
       })
     } else {
       await teamsApi.createMember({
         username: memberForm.value.username.trim(),
         password: memberForm.value.password,
+        ...settings,
       })
     }
     memberOpen.value = false
@@ -1494,14 +1749,16 @@ onMounted(() => {
   font-size: var(--ax-fs-caption);
   color: var(--tm-text-2);
 }
+/* 工具栏两行（照友站 f30/f33）：搜索行在前、筛选行在后 */
 .tm-toolbar {
   display: flex;
+  flex-direction: column;
   gap: 10px;
-  flex-wrap: wrap;
   margin-bottom: 14px;
 }
-.tm-tool { display: flex; }
-.tm-tool--grow { flex: 1; min-width: 160px; }
+.tm-toolbar__row { display: flex; gap: 10px; }
+.tm-tool { position: relative; display: flex; }
+.tm-tool--half { flex: 1; min-width: 0; }
 .tm-select,
 .tm-input {
   height: 40px;
@@ -1514,24 +1771,67 @@ onMounted(() => {
   font-family: var(--ax-font-sans);
   box-sizing: border-box;
 }
-.tm-tool .tm-input { width: 100%; border-radius: var(--ax-radius-pill); }
+.tm-searchbox {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.tm-searchbox__icon {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--tm-text-3);
+  pointer-events: none;
+}
+.tm-searchbox__input { width: 100%; padding-left: 38px; }
+.tm-select--pill {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+}
+.tm-select__chev {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--tm-text-3);
+  pointer-events: none;
+}
 .tm-select:disabled,
 .tm-input:disabled { opacity: 0.5; }
+/* 搜索钮照友站：白卡底＋发丝边浅色胶囊（非深色实心） */
 .tm-search-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   height: 40px;
-  padding: 0 18px;
-  border: none;
+  padding: 0 20px;
+  border: 1px solid var(--tm-line);
   border-radius: var(--ax-radius-pill);
-  background: var(--tm-text-2);
-  color: var(--tm-card);
+  background: var(--tm-card);
+  color: inherit;
   font-size: var(--ax-fs-caption);
   font-weight: var(--ax-fw-semibold);
+  font-family: var(--ax-font-sans);
   cursor: pointer;
 }
 .tm-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 家庭空态（照友站 f33）：整卡居中 */
+.tm-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 52px 16px 40px;
+}
+.tm-empty__text {
+  margin: 0;
+  font-size: var(--ax-fs-body);
+  color: var(--tm-text-2);
+}
 .tm-table-card { padding: 6px 22px 14px; }
 .tm-table-loading {
   display: flex;
@@ -1613,7 +1913,6 @@ onMounted(() => {
 .tm-field-label:first-child { margin-top: 0; }
 .tm-buy .tm-input,
 .tm-settle .tm-input,
-.tm-member-form .tm-input,
 .tm-rename .tm-input {
   width: 100%;
   border-radius: 12px;
@@ -1654,8 +1953,7 @@ onMounted(() => {
   line-height: var(--ax-lh-body);
 }
 html[data-theme='light'] .tm-buy-error { color: var(--ax-danger); }
-.tm-settle .tm-buy-error,
-.tm-member-form .tm-buy-error { margin-top: 14px; }
+.tm-settle .tm-buy-error { margin-top: 14px; }
 .tm-confirm-text {
   margin: 0;
   font-size: var(--ax-fs-body);
@@ -2014,10 +2312,221 @@ html[data-theme='light'] .tm-mini-card {
   font-size: var(--ax-fs-aux-sm);
   color: var(--ax-l-text-2);
 }
-.tm-member-note {
-  margin: 16px 0 0;
-  font-size: var(--ax-fs-aux);
-  color: var(--ax-l-text-2);
-  line-height: var(--ax-lh-body);
+/* ---------- 添加新成员弹窗（照友站录屏 f35：顶部锚定实色卡） ----------
+ * 几何（720×1560 帧实测换算）：顶距约 16% 高、左右边距约 2% 宽、
+ * 圆角约 24pt、内边距约 15pt、输入框高约 46pt。动效：入场淡入＋
+ * 上浮 6px（约 0.18s）、退场纯淡出（约 0.15s）——与录屏逐帧一致
+ * （rise 密帧：遮罩与卡片同步由 40% 压暗渐满、卡片只上移约 10px
+ * 即到位）。遮罩按用户定版只用半透暗色，不加 backdrop 模糊。 */
+.tm-member__overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  overflow-y: auto;
+  background: var(--modal-scrim-dark);
+  font-family: var(--ax-font-sans);
 }
+.tm-member {
+  /* 与 .tm-sheet 同法：弹窗 Teleport 出页面作用域，借 --ax-l-* 令牌
+     在深色下翻深色实面、浅色下翻白面（弹窗实色定版） */
+  --ax-l-text: var(--modal-glass-fg);
+  --ax-l-text-2: var(--modal-glass-dim);
+  --ax-l-input-bg: rgba(255, 255, 255, 0.08);
+  width: min(440px, calc(100% - 12px));
+  margin: 16dvh auto 24px;
+  padding: 14px 16px 16px;
+  box-sizing: border-box;
+  background: var(--ax-d-surface);
+  border: 1px solid var(--ax-d-border);
+  border-radius: 24px;
+  box-shadow: var(--ax-shadow-card-d);
+  color: var(--ax-l-text-2);
+}
+html[data-theme='light'] .tm-member {
+  --ax-l-text: #111111;
+  --ax-l-text-2: #6b7280;
+  --ax-l-input-bg: #f5f5f5;
+  background: var(--ax-l-surface);
+  border-color: var(--ax-l-border);
+  box-shadow: var(--ax-shadow-card-l);
+}
+.tm-member-enter-active { transition: opacity 0.18s ease; }
+.tm-member-leave-active { transition: opacity 0.15s ease; }
+.tm-member-enter-from,
+.tm-member-leave-to { opacity: 0; }
+.tm-member-enter-active .tm-member {
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+.tm-member-enter-from .tm-member { opacity: 0; transform: translateY(6px); }
+.tm-member-leave-active .tm-member { transition: opacity 0.15s ease; }
+.tm-member-leave-to .tm-member { opacity: 0; }
+.tm-member__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0;
+}
+.tm-member__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--ax-fw-bold);
+  color: var(--ax-l-text);
+}
+.tm-member__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-right: -6px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ax-l-text-2);
+  cursor: pointer;
+}
+.tm-member__label {
+  margin: 10px 0 5px;
+  font-size: 12.5px;
+  font-weight: var(--ax-fw-medium);
+  color: var(--ax-l-text);
+}
+.tm-member__label--row { margin: 0; }
+.tm-member__label--col { margin: 0 0 5px; }
+.tm-member__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+.tm-member__field { position: relative; display: flex; align-items: center; }
+.tm-member__input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  box-sizing: border-box;
+  border: 1px solid rgba(128, 128, 140, 0.35);
+  border-radius: 12px;
+  background: var(--ax-l-input-bg);
+  color: var(--ax-l-text);
+  font-size: var(--ax-fs-body);
+  font-family: var(--ax-font-sans);
+}
+.tm-member__input::placeholder { color: var(--ax-l-text-2); }
+.tm-member__input--pad1 { padding-right: 46px; }
+.tm-member__input--pad2 { padding-right: 84px; }
+.tm-member__input::-webkit-outer-spin-button,
+.tm-member__input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'].tm-member__input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.tm-member__icons {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.tm-member__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ax-l-text-2);
+  cursor: pointer;
+}
+.tm-member__suffix {
+  position: absolute;
+  right: 14px;
+  color: var(--ax-l-text-2);
+  font-size: var(--ax-fs-caption);
+  pointer-events: none;
+}
+/* 分段切换：与 AxSegmented 同一视觉语言（浅灰轨道＋白选中胶囊），
+   弹窗内用紧凑高度（友站帧内约 30pt） */
+.tm-member__seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--ax-radius-pill);
+  background: var(--ax-l-input-bg);
+}
+.tm-member__seg-item {
+  height: 26px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--ax-radius-pill);
+  background: transparent;
+  color: var(--ax-l-text-2);
+  font-size: 12.5px;
+  font-weight: var(--ax-fw-medium);
+  font-family: var(--ax-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tm-member__seg-item--on {
+  background: #ffffff;
+  color: #17181c;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+.tm-member__caps { display: flex; gap: 10px; margin-top: 6px; }
+.tm-member__cap {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  border: 1px solid rgba(128, 128, 140, 0.35);
+  border-radius: var(--ax-radius-pill);
+  background: transparent;
+  color: var(--ax-l-text-2);
+  font-size: 13px;
+  font-family: var(--ax-font-sans);
+  cursor: pointer;
+}
+.tm-member__cap b { color: var(--ax-l-text); font-weight: var(--ax-fw-semibold); }
+.tm-member__cap--on {
+  border-color: transparent;
+  background: rgba(128, 128, 140, 0.18);
+}
+html[data-theme='light'] .tm-member__cap--on { background: #ececf0; }
+.tm-member__duo { display: flex; gap: 12px; margin-top: 10px; }
+.tm-member__col { flex: 1; min-width: 0; }
+.tm-member__error { margin: 14px 0 0; }
+/* 主按钮照友站 f35：整宽彩虹渐变（粉彩填充＋彩虹描边），深色字；
+   按压走 AxButton 同款令牌 */
+.tm-member__create {
+  width: 100%;
+  height: 42px;
+  margin-top: 14px;
+  border: var(--ax-rainbow-border-w) solid transparent;
+  border-radius: var(--ax-radius-pill);
+  background:
+    linear-gradient(90deg, #f7dcbc 0%, #f6ccd8 45%, #c7dcf7 100%) padding-box,
+    var(--ax-rainbow) border-box;
+  color: #17181c;
+  font-size: var(--ax-fs-body);
+  font-weight: var(--ax-fw-semibold);
+  font-family: var(--ax-font-sans);
+  cursor: pointer;
+  transition:
+    transform var(--ax-press-dur) var(--ax-ease-spring),
+    filter var(--ax-press-dur) ease;
+}
+.tm-member__create:not(:disabled):active {
+  transform: scale(var(--ax-press-scale));
+  filter: brightness(var(--ax-press-brightness));
+}
+.tm-member__create:disabled { opacity: 0.55; cursor: not-allowed; }
 </style>
