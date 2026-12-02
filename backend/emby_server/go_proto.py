@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3＋G4＋G5
-＋G7，2026-12-02）。
+＋G7＋G6，2026-12-02/03）。
 
 分工与边界（迁移定格纪律，与第 1 步 go_relay、第 2 步 go_readapi
 同一套 ops 形态）：
@@ -78,6 +78,33 @@
   以黏性规则兜底的形态：带键重请求恒与上报面同侧，新会话首
   请求无键可黏、双侧同表同构（S5 对拍已证）。
 
+- 流片（stream，G6 起）：拦截点四处收口——``video_stream``
+  函数体顶部（stream.{container}/后缀组/裸流/HLS 通配全部
+  委派到它，一处收口）、``mount_routes.mounted_item_file``
+  （/Items/{id}/File 运行期实效实现）、``media_routes.
+  download_item``（/Items/{id}/Download）、``stream_routes.
+  _serve_subtitle``（字幕两注册的收口点）。判定沿 playback
+  先例：带 PlaySessionId → 会话片黏性判定（与该会话的上报面
+  与 PlaybackInfo 恒同侧）；无键 → stream 片自身判定（白
+  名单优先、按 user_id 分桶 ``md5("go_proto:stream:
+  {user_id}")`` < stream 片有效比例，匿名恒不进）。转发分
+  两路：主流/File/Download 可能整文件大响应、长流——走
+  **stream 专用转发变体**（``forward_proto_stream``）：请求
+  头补 ``Range``（共享名单不含 Range，丢了它 Go 只能从头
+  出流、seek/分片全坏）、stream 专用 httpx 客户端（read
+  超时关闭——长流中任何 >30s 的字节间隔都会被共享客户端
+  的 read=30s 掐断；连接池独立且上限单独放大——长连接钉
+  住连接数小时，不能与短请求共用 64 上限的池互相饿死）、
+  响应头透传名单加 ``Content-Disposition``（Download/File
+  的文件名）；字幕响应小、短请求——走普通 ``forward_
+  proto``（slice_=stream 打点）。回落两路同读片二态：出
+  字节前传输失败/Go 5xx 回 Python、出字节后断流只结束
+  本流（GET 流幂等、无写副作用）。前置（U4 盘点定版）：
+  生产可播条目 file_path 全 mount://、字节走 rcd HTTP 取
+  流（proto 容器可直达），Go S7 流面路由已全注册；proto
+  容器已补 ffmpeg、/mnt 只读 bind＋/data 卷＋独立热缓存
+  目录（aetrix-go #81）。
+
 - 鉴权片（auth，G7 起）：拦截点在 ``authenticate_by_name``
   顶部与 ``sessions_logout`` 顶部（protocol-spec §10 第 3 条
   定版）。签发非幂等（每次登录新建令牌行），回落规则全片最
@@ -96,8 +123,8 @@
   名确定性决定，同一账号的尝试恒同侧。
 
 已挂拦截点的片：``static``/``reads``（G2）、``writes``（G3）、
-``session``（G4）、``playback``（G5）、``auth``（G7）；其余
-一片（stream）只留键与判定结构、**不挂任何拦截点**，留待 G6：
+``session``（G4）、``playback``（G5）、``auth``（G7）、
+``stream``（G6）——七片全挂：
 
 - ``static``（第 5 步 S1 静态面）：无用户维度，按**逻辑路径**
   分桶（与 Go 侧 ``gray.go`` 的 ``AllowsPath`` 同口径）：逻辑
@@ -118,6 +145,10 @@
   ``playback_info`` 顶部；默认按 user_id 分桶（与 reads/
   writes 同口径），请求带 PlaySessionId 时改按 session_key
   黏性判定（与 session 片同一判定函数，见上文播放片条目）。
+- ``stream``（第 5 步 S7 流面）：拦截点四处收口（见上文
+  流片条目）；判定与 playback 同构（带 PlaySessionId 按
+  会话片黏性、无键按 user_id 分桶），转发按响应体量分两
+  路（大响应走 stream 专用变体、字幕走普通转发）。
 
 开关（SystemConfig 热读，store 60 秒 TTL；无行＝全关。键名以
 Go 侧 ``internal/proto/gray.go`` 已实现口径为真源，G0 已在
@@ -161,9 +192,9 @@ SLICES = ("static", "reads", "writes", "session", "playback",
           "auth", "stream")
 
 #: 已挂拦截点的片（G2: static/reads；G3: +writes；G4: +session；
-#: G5: +playback；G7: +auth）。
+#: G5: +playback；G7: +auth；G6: +stream）。
 WIRED_SLICES = ("static", "reads", "writes", "session", "playback",
-                "auth")
+                "auth", "stream")
 
 
 def _slice_percent_key(slice_):
@@ -176,6 +207,7 @@ KEY_GO_PROTO_PERCENT_WRITES = _slice_percent_key("writes")
 KEY_GO_PROTO_PERCENT_SESSION = _slice_percent_key("session")
 KEY_GO_PROTO_PERCENT_PLAYBACK = _slice_percent_key("playback")
 KEY_GO_PROTO_PERCENT_AUTH = _slice_percent_key("auth")
+KEY_GO_PROTO_PERCENT_STREAM = _slice_percent_key("stream")
 
 GO_PROTO_PERCENT_DEFAULT = 0
 GO_PROTO_BASE_URL_DEFAULT = "http://aetrix-go-proto:18083"
@@ -203,6 +235,9 @@ DESCRIPTIONS = {
         "整端点切换，其余＝白名单段按用户 id 命中才走 Go；"
         "1–99 无效果；未配时按全局比例继承，停在白名单段须"
         "显式配 0）"),
+    KEY_GO_PROTO_PERCENT_STREAM: (
+        "Go 协议面流片比例（0–100，按用户稳定分桶，覆盖全局；"
+        "请求带 PlaySessionId 时改按会话片黏性判定）"),
     KEY_GO_PROTO_ALLOWLIST: (
         "Go 协议面灰度用户白名单（逗号分隔的站内用户 id，"
         "命中即走 Go；仅用户片判定用）"),
@@ -452,6 +487,37 @@ def go_proto_playback_route(db=None, *, user_id=None, session_key=None):
         return False, GO_PROTO_BASE_URL_DEFAULT
 
 
+def pick_go_proto_stream(db=None, *, user_id=None, session_key=None):
+    """stream 片判定：本次流面请求是否交给 Go proto。
+
+    判定序与 playback 片同构（设计稿 §6 G6 行＋U4 定版）：
+    session_key 在场（非空）→ **会话黏性优先**：判定即会话片
+    判定本身（pick_go_proto_session），该会话的上报面与
+    PlaybackInfo 在哪侧、它的流就在哪侧，stream 比例与用户
+    白名单都不能把已黏住的会话撕到另一侧；无会话键 →
+    pick_go_proto 的 stream 片（白名单优先、按 user_id 分桶
+    ``md5("go_proto:stream:{user_id}")`` < stream 片有效
+    比例，匿名恒 False）。
+    """
+    key = (session_key or "").strip()
+    if key:
+        return pick_go_proto_session(db, key)
+    return pick_go_proto(db, "stream", user_id=user_id)
+
+
+def go_proto_stream_route(db=None, *, user_id=None, session_key=None):
+    """stream 片一站式判定：返回 (是否走 Go, base_url)。
+
+    读失败一律 (False, 默认址)，等价于开关关。
+    """
+    try:
+        return (pick_go_proto_stream(db, user_id=user_id,
+                                     session_key=session_key),
+                go_proto_base_url(db))
+    except Exception:  # noqa: BLE001 — 判定异常按关处理
+        return False, GO_PROTO_BASE_URL_DEFAULT
+
+
 def pick_go_proto_auth(db=None, *, user_id=None):
     """auth 片判定：本次登录/登出是否交给 Go proto。
 
@@ -648,9 +714,9 @@ def logical_path_of(request):
     return path
 
 
-def _forward_headers(request):
+def _forward_headers(request, names=_FORWARD_HEADERS):
     headers = {}
-    for name in _FORWARD_HEADERS:
+    for name in names:
         value = request.headers.get(name)
         if value:
             headers[name] = value
@@ -658,6 +724,17 @@ def _forward_headers(request):
     if host:
         headers["Host"] = host
     return headers
+
+
+#: stream 片转发头名单：共享名单＋Range。Range 是流请求的
+#: 核心语义（起播偏移/续传/seek），共享名单不含它——丢了
+#: Range，Go 只能从头出流，分片与 seek 全坏（U4 定版）。
+_STREAM_FORWARD_HEADERS = _FORWARD_HEADERS + ("Range",)
+
+#: stream 片响应头透传名单：共享名单＋Content-Disposition
+#: （File/Download 的下载文件名，丢了客户端存盘名就错）。
+_STREAM_PASSTHROUGH_HEADERS = _PASSTHROUGH_HEADERS + (
+    "Content-Disposition",)
 
 
 def _forward_body(request):
@@ -733,6 +810,121 @@ def forward_proto(request, *, base_url=None, slice_="-", client=None):
             yield from resp.iter_bytes(256 * 1024)
         except httpx.TransportError as exc:
             # 响应头已发出：只结束本流（与 go_relay 同口径）。
+            logger.warning(
+                "go_proto outcome=stream_aborted slice=%s "
+                "path=%s: %s", slice_, path, type(exc).__name__)
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001 — 关响应失败不外抛
+                pass
+
+    _count("hit")
+    logger.info(
+        "go_proto outcome=hit slice=%s status=%s path=%s",
+        slice_, resp.status_code, path)
+    return StreamingResponse(_body(), status_code=resp.status_code,
+                             headers=passthrough)
+
+
+_STREAM_CLIENT = None
+_STREAM_CLIENT_LOCK = threading.Lock()
+
+
+def _get_stream_client():
+    """stream 片专用客户端：与共享客户端完全独立（U4 定版）。
+
+    - read 超时关闭（None）：httpx 的 read 超时是两次读之间
+      的间隔上限，长流中任何 >30s 的字节间隔（暂停续传、
+      rcd/FUSE 抖动）都会被共享客户端的 read=30s 掐断；
+      流的寿命由客户端断开与上游结束决定，不由本侧读超时。
+    - 连接池独立、上限单独放大（256/128 对共享 64/32）：长
+      连接会把连接钉住数小时，与短请求共用一个池必然互相
+      饿死（短请求抢不到连接、或流被池上限拒）。
+    - connect/pool 仍压短：内网服务连不上要立刻失败、好让
+      调用方回落 Python 本地组装。
+    """
+    global _STREAM_CLIENT
+    import httpx
+
+    if _STREAM_CLIENT is not None and not _STREAM_CLIENT.is_closed:
+        return _STREAM_CLIENT
+    with _STREAM_CLIENT_LOCK:
+        if _STREAM_CLIENT is None or _STREAM_CLIENT.is_closed:
+            _STREAM_CLIENT = httpx.Client(
+                timeout=httpx.Timeout(connect=2.0, read=None,
+                                      write=10.0, pool=2.0),
+                limits=httpx.Limits(max_connections=256,
+                                    max_keepalive_connections=128,
+                                    keepalive_expiry=30.0),
+                follow_redirects=False,
+            )
+        return _STREAM_CLIENT
+
+
+def forward_proto_stream(request, *, base_url=None, client=None,
+                         slice_="stream"):
+    """把一次流面请求转交 Go proto（stream 专用转发变体）。
+
+    与读片 ``forward_proto`` 的差异只有三处（U4 定版，其余
+    逐字同口径）：请求头名单补 ``Range``；客户端默认走
+    stream 专用客户端（read 超时关闭、独立连接池），不碰
+    共享客户端；响应头透传名单加 ``Content-Disposition``。
+
+    失败口径同读片二态：响应头到达前的传输失败与 Go 5xx →
+    返回 None，调用方落回 Python 本地组装；2xx/3xx/4xx 与
+    字节原样透传（206＋Content-Range 是常态），流中途断开
+    只结束本流。方法原样转发。
+    """
+    import httpx
+    from starlette.responses import StreamingResponse
+
+    ok_body, body = _forward_body(request)
+    if not ok_body:
+        _count("fallback_transport")
+        logger.warning(
+            "go_proto outcome=fallback reason=unreadable_body "
+            "slice=%s path=%s", slice_, _request_target(request)[0])
+        return None
+    base = (base_url or GO_PROTO_BASE_URL_DEFAULT).rstrip("/")
+    path, query = _request_target(request)
+    url = base + path + (("?" + query) if query else "")
+    client = client or _get_stream_client()
+    try:
+        req = client.build_request(
+            request.method or "GET", url,
+            headers=_forward_headers(request,
+                                     _STREAM_FORWARD_HEADERS),
+            content=body)
+        resp = client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        _count("fallback_transport")
+        logger.warning(
+            "go_proto outcome=fallback reason=transport slice=%s "
+            "path=%s: %s", slice_, path, type(exc).__name__)
+        return None
+    if resp.status_code >= 500:
+        _count("fallback_5xx")
+        logger.warning(
+            "go_proto outcome=fallback reason=upstream_5xx "
+            "slice=%s path=%s status=%s",
+            slice_, path, resp.status_code)
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 — 关响应失败不外抛
+            pass
+        return None
+    passthrough = {}
+    for name in _STREAM_PASSTHROUGH_HEADERS:
+        value = resp.headers.get(name)
+        if value:
+            passthrough[name] = value
+
+    def _body():
+        try:
+            yield from resp.iter_bytes(256 * 1024)
+        except httpx.TransportError as exc:
+            # 响应头已发出：只结束本流（与读片同口径）。
             logger.warning(
                 "go_proto outcome=stream_aborted slice=%s "
                 "path=%s: %s", slice_, path, type(exc).__name__)
@@ -1123,6 +1315,59 @@ def maybe_forward_playback(request, user, db):
     if not ok:
         return None
     return forward_proto(request, base_url=base, slice_="playback")
+
+
+def _stream_route(request, user, db):
+    """stream 片共用判定：返回 (是否走 Go, base_url)。
+
+    守卫：request/user 缺失、user 无 id → (False, 默认址)
+    恒不转发（拦截点在鉴权依赖之后，匿名到不了这里，此处
+    只是防御）。会话键提取与 playback 片共用同一实现
+    （_playback_session_key：query 的 PlaySessionId 优先、
+    其次已缓存 JSON body——流面是 GET，实际只走 query 路）。
+    判定异常按关处理（go_proto_stream_route 内已 fail-safe）。
+    """
+    if request is None or user is None:
+        return False, GO_PROTO_BASE_URL_DEFAULT
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        return False, GO_PROTO_BASE_URL_DEFAULT
+    key = _playback_session_key(request)
+    with _config_session(db) as session:
+        return go_proto_stream_route(
+            session, user_id=user_id, session_key=key)
+
+
+def maybe_forward_stream(request, user, db):
+    """stream 片拦截入口·大响应端点（G6）：``video_stream``
+    （主流与全部委派形态）、``mounted_item_file``（File）、
+    ``download_item``（Download）。命中灰度 → 返回 Go 的
+    响应；未命中/回落 → 返回 None，调用方走本地现行组装
+    （与开关关时逐字一致）。
+
+    这三处都可能整文件大响应/长流：转发走 stream 专用变体
+    （forward_proto_stream：补 Range 头、专用客户端、读片
+    二态回落）。
+    """
+    ok, base = _stream_route(request, user, db)
+    if not ok:
+        return None
+    return forward_proto_stream(request, base_url=base,
+                                slice_="stream")
+
+
+def maybe_forward_stream_small(request, user, db):
+    """stream 片拦截入口·小响应端点（G6）：字幕收口点
+    ``_serve_subtitle``。判定与大响应端点完全同一（同一
+    _stream_route：会话黏性/用户分桶同侧），转发走普通
+    ``forward_proto``——字幕响应小、短请求，用共享客户端
+    的 30s 读超时与 64 连接池绰绰有余，不占 stream 专用
+    池的长连接名额。回落同读片二态。
+    """
+    ok, base = _stream_route(request, user, db)
+    if not ok:
+        return None
+    return forward_proto(request, base_url=base, slice_="stream")
 
 
 def maybe_forward_auth(request, db=None, *, user=None):

@@ -32,6 +32,19 @@ from backend.subscriptions import ensure_playback_allowed
 
 logger = logging.getLogger(__name__)
 
+
+def _maybe_go_proto_stream(request, user, db):
+    """Go proto 灰度·流片拦截（迁移第 5 步灰度接线 G6）：鉴权依赖
+    已跑完后，handler 在组装前问一句——命中灰度且 Go 健康 →
+    返回 Go 的响应；未命中/回落 → None 走本地现行组装。判定与
+    转发实现在 emby_server.go_proto（开关口径见该模块头注）。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_stream(request, user, db)
+
+
 # 被替换的旧路由（``api.py`` 中 item_file 注册的两个路径）
 SUPERSEDED_FILE_PATHS = ("/emby/Items/{item_id}/File", "/Items/{item_id}/File")
 
@@ -48,6 +61,11 @@ def mounted_item_file(
     r62：与其它播放投递端点统一走 get_play_user（短期签名优先，回退 Emby
     token/JWT）；此前 get_emby_user 不认 uid/exp/sign，签名链接会被 401。
     """
+    # Go proto 灰度·流片（G6）：File 可能整文件大响应，走 stream
+    # 专用转发变体；命中 → Go 出字节，未命中/回落 → 本地组装。
+    _fwd = _maybe_go_proto_stream(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     # 与在线播放、下载同一门槛：付费墙对拉文件同样生效
     ensure_playback_allowed(db, user)
