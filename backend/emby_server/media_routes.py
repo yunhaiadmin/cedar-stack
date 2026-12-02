@@ -48,6 +48,19 @@ from backend.emby_server.api import (
 logger = logging.getLogger(__name__)
 
 
+def _maybe_go_proto_reads(request, user, db=None):
+    """Go proto 灰度·只读片拦截（迁移第 5 步灰度接线 G2）：鉴权依赖
+    已跑完后，只读面 handler 在组装前问一句——命中灰度且 Go 健康
+    → 返回 Go 的响应；未命中/回落 → None 走本地现行组装。判定与
+    转发实现在 emby_server.go_proto（开关口径见该模块头注）。
+    request 为 None（旧式直接调用）时恒不转发。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_reads(request, user, db)
+
+
 def _remember_local_image(db: Session, item: em.MediaItem, kind: str, path: str) -> None:
     """把本地化后的图片路径记到条目上（下一次取图直接命中本地）
 
@@ -618,7 +631,8 @@ def _serve_person_image(name: str, db: Session, ew=None, eh=None,
 @emby_router.get("/Items/{item_id}/ThumbnailSet")
 def item_thumbnail_set(item_id: str,
                        user: models.WebUser = Depends(get_emby_user),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db),
+                       request: Request = None):
     """进度条预览图集（trickplay 的 ThumbnailSet 形态）。
 
     Hills 等客户端拖动进度条时调这个端点，此前 404（2026-10-22 晚实测 3 次）。
@@ -627,6 +641,10 @@ def item_thumbnail_set(item_id: str,
     同构的 QueryResult 形状），让客户端按「无预览图」降级，而不是报错。
     不编造图集条目：造假数据会让客户端去拉不存在的图片，变成新的 404。
     """
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     return {"Items": [], "TotalRecordCount": 0, "StartIndex": 0}
 
@@ -665,6 +683,10 @@ def item_alternate_versions(item_id: str, request: Request,
     数据来源：merge_versions_worker 的物理合并（merged_into_id）。
     供详情页版本切换器、第三方客户端使用。
     """
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import merge_versions_worker as _mvw
 
     item = _require_visible_item(db, user, item_id)
@@ -736,8 +758,13 @@ def _require_writer(request: Request, user) -> None:
 @emby_router.get("/Items/{item_id}/EpisodeGroups")
 def item_episode_groups(item_id: str,
                         user: models.WebUser = Depends(get_emby_user),
-                        db: Session = Depends(get_db)):
+                        db: Session = Depends(get_db),
+                        request: Request = None):
     """返回某剧集的 TMDB 剧集组列表（含用户当前选择）。"""
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import episode_groups as _eg
 
     item = _require_visible_item(db, user, item_id)
@@ -752,8 +779,13 @@ def item_episode_groups(item_id: str,
 @emby_router.get("/emby/EpisodeGroups/{group_id}")
 @emby_router.get("/EpisodeGroups/{group_id}")
 def episode_group_detail(group_id: str,
-                         user: models.WebUser = Depends(get_emby_user)):
+                         user: models.WebUser = Depends(get_emby_user),
+                         request: Request = None):
     """返回某剧集组的详细信息（含每集的顺序映射）。"""
+    # Go proto 灰度·只读片（G2）：命中 → Go 组装，未命中/回落 → 本地组装
+    _fwd = _maybe_go_proto_reads(request, user)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import episode_groups as _eg
 
     detail = _eg.get_episode_group_detail(group_id)
