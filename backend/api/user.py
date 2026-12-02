@@ -15,7 +15,7 @@ import logging
 from sqlalchemy import func
 
 from backend.database import get_db
-from backend import codes, devices, library_scope, media_seek, models, realms, sub_accounts
+from backend import codes, devices, go_biz, library_scope, media_seek, models, realms, sub_accounts
 from backend.emby_server.api import season_poster_url
 from backend.db_retry import commit_with_retry
 from backend.notifications import get_notification_service, AdminEvent
@@ -326,6 +326,7 @@ def search_media_seek_candidates(
     type: Optional[str] = None,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """TMDB 候选搜索（求片表单的「搜你想看的片」）
 
@@ -333,6 +334,11 @@ def search_media_seek_candidates(
     没在库的可以直接发起求片。TMDB 未配置时 ``configured=False``，
     前端回退到按片名查本地库（``/media-seek/lookup``），不会出现永远搜不出东西的框。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     return media_seek.search_candidates(db, query, type)
 
 
@@ -341,8 +347,14 @@ def media_seek_seasons(
     tmdb_id: str,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """剧集的季列表：用户端「按整季申请」的季选择器用它（查不到就手动填季）"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     return {"seasons": media_seek.seasons_for(tmdb_id)}
 
 
@@ -351,6 +363,7 @@ def lookup_media(
     name: str,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """求片前库存检查：片名是否已在自建媒体库中
 
@@ -361,6 +374,11 @@ def lookup_media(
     A-041：LIKE 通配符转义、只认未删除且未隐藏的条目、只认当前用户
     可见库（_library_scope 口径），隐藏／已删／不可见库条目不得经此口枚举。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     keyword = (name or "").strip()
@@ -972,8 +990,14 @@ def media_seek_missing_info(
     tmdb_id: str,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """候选卡缺集信息（只读，不占额度）：在库剧缺哪几集、求补进度。"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     return _missing_info_payload(db, current_user, tmdb_id)
 
 
@@ -982,9 +1006,15 @@ async def create_missing_episode_request(
     request: MissingEpisodesRequest,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """一键求补这些集：落补缺集求片（或转附议），口径见
     _create_missing_episode_request。"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     if not media_seek.seek_enabled(db):
         raise HTTPException(status_code=403, detail="求片功能已关闭")
 
@@ -1047,8 +1077,14 @@ async def create_chase_request(
     request: ChaseCreateRequest,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """提交追新：从库内作品行发起（落单口径见 _create_chase_request）。"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     if not media_seek.seek_enabled(db):
         raise HTTPException(status_code=403, detail="求片功能已关闭")
 
@@ -1111,12 +1147,18 @@ async def create_chase_request(
 async def create_media_seek(
     request: MediaSeekRequest,
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """创建求片请求 - 与后台求片管理联动
 
     校验：片名非空 / 同名未完成请求去重 / 每日额度上限。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     name = (request.movie_name or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="请填写片名")
@@ -1193,6 +1235,7 @@ def withdraw_media_seek(
     request_id: int,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """撤回自己的求片（仅限尚未被处理的请求）
 
@@ -1200,6 +1243,11 @@ def withdraw_media_seek(
     但今天的提交数依然算得进去（见 create_media_seek 里的额度说明）。
     删行会让额度被无限刷新，也会让后台的审计记录凭空少一条。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     # F-P1-28 修复：条件 UPDATE 原子撤回。原先"检查 pending→写入 withdrawn"非原子，
     # 管理员在检查后审核通过会被撤回覆盖。用 WHERE status='pending' 限定，
     # rowcount=0 时再区分"不存在"与"已被处理"，保持原有 404/400 口径。
@@ -1232,11 +1280,17 @@ def withdraw_media_seek(
 def hot_media_seeks(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """v2 热门求片：所有人 pending 的求片（匿名展示用户名），按加权附议和排序
 
     附议开关关闭时返回空列表（前端隐藏该区块）。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     if not media_seek.vote_enabled(db):
         return {"requests": []}
     rows = (
@@ -1280,6 +1334,7 @@ def plaza_media_seeks(
     q: Optional[str] = None,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """请求广场：全站求片按媒体身份聚合（一部片一张卡），口径在
     media_seek.plaza_groups（只聚合求片、工单不进广场、撤回不计）。
@@ -1287,6 +1342,11 @@ def plaza_media_seeks(
     status：pending/doing/done/rejected（统一状态名）；kind：seek/chase；
     q：按片名搜话题。求片总开关关闭时返回空列表（前端显示空态）。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     if not media_seek.seek_enabled(db):
         return {"groups": []}
     return {
@@ -1303,12 +1363,18 @@ def media_seek_work(
     type: Optional[str] = None,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """作品请求详情：按作品汇集全部公开请求＋计数＋我的未完结指针。
 
     身份口径在 media_seek.work_detail（有 tmdb 按 tmdb、无 tmdb 按
     广场同一套分组键认亲；撤回行与反馈工单不进本口）。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     return media_seek.work_detail(
         db, current_user,
         tmdb_id=tmdb_id, name=name, year=year, media_type=type)
@@ -1326,8 +1392,14 @@ def supplement_media_seek(
     request: SupplementRequest,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """给自己的未完结请求追加补充说明（校验口径见 _add_supplement）"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     sup = _add_supplement(db, current_user, request_id, request.body)
     return {"success": True, "supplement": sup}
 
@@ -1337,8 +1409,14 @@ def vote_media_seek(
     request_id: int,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """v2 附议 / 取消附议一条求片（每人每条只能附议一次，不能给自己附议）"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     try:
         result = media_seek.toggle_vote(db, current_user, request_id)
     except ValueError as e:
@@ -1352,13 +1430,19 @@ def vote_media_seek(
 def get_my_media_seeks(
     status_filter: Optional[str] = None,
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """获取我的求片列表（支持状态筛选），并附带今日剩余额度
 
     主动撤回的条目不再列出来（用户看不到自己已经撤销的东西才符合直觉），
     但额度仍按今天的提交总数算。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.MovieRequest).filter(
         models.MovieRequest.user_id == current_user.id,
         models.MovieRequest.status != WITHDRAWN_STATUS,

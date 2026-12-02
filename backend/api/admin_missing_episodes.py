@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend import config_service, media_seek
+from backend import config_service, go_biz, media_seek
 from backend import missing_episodes as me, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.api.pagination import pagination_params
@@ -79,12 +79,18 @@ def list_missing_episodes(
     library_id: int | None = None,
     db: Session = Depends(get_db),
     admin=Depends(get_current_admin),
+    request: Request = None,
 ):
     """缺集清单：只列正在缺集（open）的剧。
 
     sort：missing_count＝缺得多的在前（默认）；first_detected_at
     ＝缺得最久的在前（发现时间最早在前，先补最陈的缺口）。
     """
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     query = db.query(em.MissingEpisodeRecord).filter(
         em.MissingEpisodeRecord.status == "open")
@@ -145,8 +151,14 @@ def list_missing_episodes(
 def missing_episodes_summary(
     db: Session = Depends(get_db),
     admin=Depends(get_current_admin),
+    request: Request = None,
 ):
     """总览：缺集剧数、总缺集数、无 TMDB 跳过数、按库分布、工人状态。"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     open_q = db.query(em.MissingEpisodeRecord).filter(
         em.MissingEpisodeRecord.status == "open")
     open_series = open_q.count()
@@ -221,9 +233,15 @@ def _fill_config_view(db: Session) -> dict:
 def get_fill_config(
     db: Session = Depends(get_db),
     admin=Depends(get_current_admin),
+    request: Request = None,
 ):
     """补集通道配置生效值（存量行优先，缺行回代码默认：开关关、
     每日上限 10、冷却 24 小时）。"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     return _fill_config_view(db)
 
 
@@ -238,6 +256,11 @@ def update_fill_config(
     校验（与池配置同一体系），非法整批 400、不落库；写时失效，
     工人下一轮即时生效。token 传空串/纯空白＝保持原值不动
     （管理端密码框留空即不改，防把已配好的密钥误清）。"""
+    # Go biz 灰度·求片分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, admin, db, face="seek")
+    if _fwd is not None:
+        return _fwd
     values: dict[str, Any] = {
         key: getattr(request, key) for key in request.model_fields_set
     }
