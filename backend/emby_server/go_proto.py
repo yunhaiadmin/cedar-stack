@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3，
+"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3＋G4，
 2026-12-02）。
 
 分工与边界（迁移定格纪律，与第 1 步 go_relay、第 2 步 go_readapi
@@ -32,10 +32,31 @@
 - HEAD 不做特殊处理：与 Go 侧 DV-37 口径一致——按方法原样
   转发/回落，GET 路由的 HEAD 由 Go 回 405 并作为 4xx 权威透传，
   本模块不另起 HEAD 口径。
+- 会话片（session，G4 起）：拦截点不在 handler 顶部，而在
+  ``session_routes`` 包装层（键归一化之后、compat 本体之前，
+  protocol-spec §10 第 3 条定版）。分桶键不用 user_id 而用
+  **session_key 黏性**：同一会话的 Playing→Progress→Stopped
+  必须全程同侧，判定是 session_key 的纯函数
+  ``md5("go_proto:session:{session_key}")`` 前 8 位 hex % 100
+  < 会话片有效比例。**用户白名单不参与会话片判定**：会话键
+  本身已用户维度归属（客户端自带键经占用校验、缺失时按
+  用户|设备|条目 HMAC 派生），判定只认键可保证任何组件凭键
+  即可重算同侧（含 S5 预建会话的同款黏性规则）；白名单编辑
+  是运营动作，会让进行中会话无声翻侧。session_key 缺失/为空
+  恒不进 Go。回落按端点分类（设计稿 §1.2 会话行＋写面三态
+  的合成）：Playing/Stopped/停播是写类材质事件（建行/收尾/
+  结算标记/守卫判定，重复处理有真实副作用）→ 与 writes 同
+  三态（仅未派发可回落、已派发结果未知回 502 待对账）；
+  Progress 是高频幂等上报（同键覆盖、客户端持续重报）→
+  传输失败或 Go 5xx 一律回落 Python 本地处理（读片二态）。
+  转发保真同其余片：原始请求逐字节转交，Go 侧 S4 自带与
+  包装层同口径的键归一化（s4.go resolveSessionKey），按归一
+  化前原样转发与 Python 本地处理（读归一化后 body）终态一致
+  （第 5 步 S4 对拍已证）。
 
-已挂拦截点的片：``static``/``reads``（G2）、``writes``（G3）；
-其余四片（session/playback/auth/stream）只留键与判定结构、
-**不挂任何拦截点**，留待 G4–G7：
+已挂拦截点的片：``static``/``reads``（G2）、``writes``（G3）、
+``session``（G4）；其余三片（playback/auth/stream）只留键与
+判定结构、**不挂任何拦截点**，留待 G5–G7：
 
 - ``static``（第 5 步 S1 静态面）：无用户维度，按**逻辑路径**
   分桶（与 Go 侧 ``gray.go`` 的 ``AllowsPath`` 同口径）：逻辑
@@ -46,6 +67,12 @@
   用户数据写面）：按 user_id 分桶（与 ``AllowsUser`` 同口径）：
   白名单命中直接进，否则 ``md5("go_proto:<slice>:{user_id}")``
   前 8 位 hex % 100 < 比例。匿名（user=None）恒不进。
+- ``session``（第 5 步 S4 会话面）：按 session_key 分桶（见
+  上文会话片条目），拦截点只在 ``session_routes`` 包装层与
+  其自有停播 handler；S4 清单内无会话键可凭的端点不接线：
+  ``GET /Sessions``（列表读、无单一会话键）、``Capabilities``
+  （双边恒 success 的空壳、无键无状态）、``Logout``（令牌域
+  写、无会话键）恒走 Python，理由逐条记于 G4 交付报告。
 
 开关（SystemConfig 热读，store 60 秒 TTL；无行＝全关。键名以
 Go 侧 ``internal/proto/gray.go`` 已实现口径为真源，G0 已在
@@ -88,8 +115,8 @@ KEY_GO_PROTO_BASE_URL = "go_proto_base_url"
 SLICES = ("static", "reads", "writes", "session", "playback",
           "auth", "stream")
 
-#: 已挂拦截点的片（G2: static/reads；G3: +writes）。
-WIRED_SLICES = ("static", "reads", "writes")
+#: 已挂拦截点的片（G2: static/reads；G3: +writes；G4: +session）。
+WIRED_SLICES = ("static", "reads", "writes", "session")
 
 
 def _slice_percent_key(slice_):
@@ -99,6 +126,7 @@ def _slice_percent_key(slice_):
 KEY_GO_PROTO_PERCENT_STATIC = _slice_percent_key("static")
 KEY_GO_PROTO_PERCENT_READS = _slice_percent_key("reads")
 KEY_GO_PROTO_PERCENT_WRITES = _slice_percent_key("writes")
+KEY_GO_PROTO_PERCENT_SESSION = _slice_percent_key("session")
 
 GO_PROTO_PERCENT_DEFAULT = 0
 GO_PROTO_BASE_URL_DEFAULT = "http://aetrix-go-proto:18083"
@@ -115,6 +143,9 @@ DESCRIPTIONS = {
         "Go 协议面只读片比例（0–100，按用户稳定分桶，覆盖全局）"),
     KEY_GO_PROTO_PERCENT_WRITES: (
         "Go 协议面写片比例（0–100，按用户稳定分桶，覆盖全局）"),
+    KEY_GO_PROTO_PERCENT_SESSION: (
+        "Go 协议面会话片比例（0–100，按 session_key 黏性分桶，"
+        "覆盖全局；用户白名单不参与本片判定）"),
     KEY_GO_PROTO_ALLOWLIST: (
         "Go 协议面灰度用户白名单（逗号分隔的站内用户 id，"
         "命中即走 Go；仅用户片判定用）"),
@@ -285,6 +316,49 @@ def go_proto_route(db=None, slice_="reads", *, user_id=None,
     try:
         return (pick_go_proto(db, slice_, user_id=user_id,
                               logical_path=logical_path),
+                go_proto_base_url(db))
+    except Exception:  # noqa: BLE001 — 判定异常按关处理
+        return False, GO_PROTO_BASE_URL_DEFAULT
+
+
+def bucket_for_session(session_key):
+    """会话片分桶 0–99：md5("go_proto:session:{session_key}")。
+
+    与用户片/静态片同数学（md5 前 8 位 hex % 100）、独立命名
+    空间。判定只依赖 session_key 本身：同一会话全程同侧，且
+    任何组件凭键即可重算（S5 预建会话同款黏性规则的凭据）。
+    """
+    return _bucket(f"go_proto:session:{session_key}")
+
+
+def pick_go_proto_session(db=None, session_key=None):
+    """会话片判定：本次会话请求是否交给 Go proto。
+
+    判定序：总开关关 → False；session_key 缺失/为空 → False
+    （无键无从黏性，恒留 Python）；其余按 session_key 稳定
+    分桶 < 会话片有效比例（片键优先全局，与其余片同口径）。
+    **用户白名单不参与**（理由见模块头注会话片条目）。
+    """
+    if not go_proto_enabled(db):
+        return False
+    key = (session_key or "").strip()
+    if not key:
+        return False
+    pct = go_proto_percent(db, "session")
+    if pct <= 0:
+        return False
+    if pct >= 100:
+        return True
+    return bucket_for_session(key) < pct
+
+
+def go_proto_session_route(db=None, session_key=None):
+    """会话片一站式判定：返回 (是否走 Go, base_url)。
+
+    读失败一律 (False, 默认址)，等价于开关关。
+    """
+    try:
+        return (pick_go_proto_session(db, session_key),
                 go_proto_base_url(db))
     except Exception:  # noqa: BLE001 — 判定异常按关处理
         return False, GO_PROTO_BASE_URL_DEFAULT
@@ -529,8 +603,9 @@ def _unknown_outcome_response():
     return JSONResponse({"detail": "Bad Gateway"}, status_code=502)
 
 
-def forward_proto_writes(request, *, base_url=None, client=None):
-    """把一次写面请求转交 Go proto（writes 片专用转发）。
+def forward_proto_writes(request, *, base_url=None, client=None,
+                         slice_="writes"):
+    """把一次写面请求转交 Go proto（写类三态转发）。
 
     返回值三态（与读片 forward_proto 的二态不同，见模块头注）：
     - StreamingResponse：2xx/3xx/4xx 原样透传（4xx 权威）；
@@ -538,6 +613,10 @@ def forward_proto_writes(request, *, base_url=None, client=None):
       落回 Python 本地组装，不会重复写；
     - 502 JSONResponse：已派发结果未知（派发后传输失败、Go
       5xx）→ 不重发、不回落，调用方原样回给客户端待对账。
+
+    ``slice_`` 只决定打点日志里的片名：writes 片用默认
+    ``"writes"``（G3 口径逐字不变）；会话片的写类端点
+    （Playing/Stopped/停播）传 ``"session"`` 复用同一三态。
     """
     import httpx
     from starlette.responses import StreamingResponse
@@ -548,7 +627,7 @@ def forward_proto_writes(request, *, base_url=None, client=None):
         _count("fallback_transport")
         logger.warning(
             "go_proto outcome=fallback reason=unreadable_body "
-            "slice=writes path=%s", _request_target(request)[0])
+            "slice=%s path=%s", slice_, _request_target(request)[0])
         return None
     base = (base_url or GO_PROTO_BASE_URL_DEFAULT).rstrip("/")
     path, query = _request_target(request)
@@ -563,7 +642,7 @@ def forward_proto_writes(request, *, base_url=None, client=None):
         _count("fallback_transport")
         logger.warning(
             "go_proto outcome=fallback reason=build_request "
-            "slice=writes path=%s: %s", path, type(exc).__name__)
+            "slice=%s path=%s: %s", slice_, path, type(exc).__name__)
         return None
     try:
         resp = client.send(req, stream=True)
@@ -572,14 +651,14 @@ def forward_proto_writes(request, *, base_url=None, client=None):
             _count("fallback_transport")
             logger.warning(
                 "go_proto outcome=fallback reason=transport "
-                "slice=writes path=%s: %s",
-                path, type(exc).__name__)
+                "slice=%s path=%s: %s",
+                slice_, path, type(exc).__name__)
             return None
         # 已派发、结果未知：不重发不回落，回 502 待对账。
         _count("dispatched_unknown")
         logger.warning(
             "go_proto outcome=dispatched_unknown reason=transport "
-            "slice=writes path=%s: %s", path, type(exc).__name__)
+            "slice=%s path=%s: %s", slice_, path, type(exc).__name__)
         return _unknown_outcome_response()
     if resp.status_code >= 500:
         # 响应已到达＝请求已被 Go 处理（或至少受理），写可能已
@@ -587,8 +666,8 @@ def forward_proto_writes(request, *, base_url=None, client=None):
         _count("dispatched_unknown")
         logger.warning(
             "go_proto outcome=dispatched_unknown reason=upstream_5xx "
-            "slice=writes path=%s status=%s",
-            path, resp.status_code)
+            "slice=%s path=%s status=%s",
+            slice_, path, resp.status_code)
         try:
             resp.close()
         except Exception:  # noqa: BLE001 — 关响应失败不外抛
@@ -606,8 +685,8 @@ def forward_proto_writes(request, *, base_url=None, client=None):
         except httpx.TransportError as exc:
             # 响应头已发出：只结束本流（与读片同口径）。
             logger.warning(
-                "go_proto outcome=stream_aborted slice=writes "
-                "path=%s: %s", path, type(exc).__name__)
+                "go_proto outcome=stream_aborted slice=%s "
+                "path=%s: %s", slice_, path, type(exc).__name__)
         finally:
             try:
                 resp.close()
@@ -616,8 +695,8 @@ def forward_proto_writes(request, *, base_url=None, client=None):
 
     _count("hit")
     logger.info(
-        "go_proto outcome=hit slice=writes status=%s path=%s",
-        resp.status_code, path)
+        "go_proto outcome=hit slice=%s status=%s path=%s",
+        slice_, resp.status_code, path)
     return StreamingResponse(_body(), status_code=resp.status_code,
                              headers=passthrough)
 
@@ -688,3 +767,46 @@ def maybe_forward_writes(request, user, db):
     if not ok:
         return None
     return forward_proto_writes(request, base_url=base)
+
+
+#: 会话片端点分类：kind → 转发口径。写类材质事件（playing /
+#: stopped / stop＝停播）走写面三态；progress 是高频幂等上报，
+#: 走读片二态（传输失败/5xx 回落本地，见模块头注会话片条目）。
+SESSION_KIND_PROGRESS = "progress"
+SESSION_WRITE_KINDS = ("playing", "stopped", "stop")
+
+
+def maybe_forward_session(request, user, db, *, session_key=None,
+                          kind="playing"):
+    """session 片拦截入口（G4）：命中灰度 → 返回 Go 的响应；
+    未命中/回落 → 返回 None，调用方走本地现行处理（与开关关
+    时逐字一致）。
+
+    调用点只在 ``session_routes`` 包装层（键归一化之后、
+    compat 本体之前）与其自有停播 handler，不在 compat
+    handler 顶部——归一化后的 session_key 是分桶与落行共用
+    的同一把键。判定按 session_key 黏性分桶（pick_go_proto_
+    session，用户白名单不参与）；session_key 缺失/为空恒不
+    转发。user 为 None（匿名）恒不转发（包装层鉴权依赖已先
+    行跑完，此处只是防御）。
+
+    转发按 kind 分类：``progress`` 走读片二态（幂等高频上报，
+    传输失败/5xx 回落 Python 本地处理）；``playing`` /
+    ``stopped`` / ``stop`` 走写面三态（仅未派发可回落，已
+    派发结果未知回 502 待对账，不重发）。
+    """
+    if request is None or user is None:
+        return None
+    if getattr(user, "id", None) is None:
+        return None
+    key = (session_key or "").strip()
+    if not key:
+        return None
+    with _config_session(db) as session:
+        ok, base = go_proto_session_route(session, key)
+    if not ok:
+        return None
+    if kind == SESSION_KIND_PROGRESS:
+        return forward_proto(request, base_url=base, slice_="session")
+    return forward_proto_writes(request, base_url=base,
+                                slice_="session")

@@ -22,6 +22,12 @@
 上报路由（``Sessions/Playing`` / ``Progress`` / ``Stopped``）保留 ``api.py`` 里的原处理函数：
 本模块只把 body 里的 ``PlaySessionId`` 换成归一化后的可信会话键，播放进度、已看状态等
 业务逻辑不重复实现（``Request.json()`` 的结果被 starlette 缓存，就地改写即可生效）。
+
+Go 协议面灰度·会话片（迁移第 5 步灰度接线 G4，2026-12-02）：本模块即 protocol-spec
+§10 第 3 条定的 S4 拦截层——上报在键归一化之后、调用 compat 本体之前，停播在
+``stop_session_checked`` 本体之前，按归一化会话键问 ``emby_server.go_proto`` 的
+会话片判定（黏性分桶）；命中则整请求转交 Go proto，未命中/回落则原样走下面既有
+本地处理，开关关时行为逐字不变。判定与回落口径见 ``go_proto`` 模块头注。
 """
 from __future__ import annotations
 
@@ -62,6 +68,29 @@ REPORT_PATHS = {
 }
 # 需要从路由表里摘掉的旧端点（端点名用于精确识别，避免误伤同名路径的新实现）
 SUPERSEDED_ENDPOINTS = ("get_sessions", "stop_session") + tuple(set(REPORT_PATHS.values()))
+
+# 上报端点 → Go proto 会话片转发分类（go_proto.maybe_forward_session
+# 的 kind）：Playing/Stopped 是写类材质事件（写面三态），Progress
+# 是高频幂等上报（回落二态），口径见 go_proto 模块头注会话片条目。
+REPORT_KINDS = {
+    "session_playing": "playing",
+    "session_progress": "progress",
+    "session_stopped": "stopped",
+}
+
+
+def _maybe_go_proto_session(request, user, db, session_key, kind):
+    """Go proto 灰度·会话片拦截（迁移第 5 步灰度接线 G4）：鉴权
+    依赖已跑完、会话键已归一化后，compat 本体之前问一句——命中
+    灰度 → 返回 Go 的响应；未命中/回落 → None 走本地现行处理。
+    判定与转发实现在 emby_server.go_proto（按 session_key 黏性
+    分桶，开关口径见该模块头注）。request 为 None 恒不转发。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_session(
+        request, user, db, session_key=session_key, kind=kind)
 
 
 def _is_staff(user: models.WebUser) -> bool:
@@ -172,6 +201,16 @@ def stop_session_checked(
     通过 Emby 接口绕道写（踢人下线、顺带停转码），后台那层角色就等于没做。
     停自己的会话不受影响（客户端自己的行为）。
     """
+    # Go proto 灰度·会话片（G4）：停播按路径上的会话键黏性分桶
+    # 判定（与该会话的上报同侧）；命中 → Go 处理，未命中/未派发
+    # 回落 → 本地现行处理。路径参数可能是一等会话 server id
+    # （阶段 3），此时按路径串本身分桶——一等会话预建默认关，
+    # 常规路径下路径串即 session_key，与上报同键同侧。
+    _fwd = _maybe_go_proto_session(request, user, db, session_key,
+                                   "stop")
+    if _fwd is not None:
+        return _fwd
+
     # 阶段 3：一等会话 id 与旧 session_key 都接受（先按 server id 查）。
     from backend.emby_server import play_session as _ps
 
@@ -204,6 +243,7 @@ def _install_report_routes(router, originals: dict) -> int:
             user: models.WebUser = Depends(get_emby_user),
             db: Session = Depends(get_db),
             _original=original,
+            _kind=REPORT_KINDS[endpoint_name],
         ):
             from backend.emby_server.async_db import run_db
             body = await request.json()
@@ -214,6 +254,16 @@ def _install_report_routes(router, originals: dict) -> int:
                 # 设备 id 是纯同步的头解析，在 run_db 之前取好传进去。
                 body["PlaySessionId"] = await run_db(
                     resolve_session_key, db, user, body, _device_id_of(request))
+                # Go proto 灰度·会话片（G4）：键归一化之后、compat
+                # 本体之前拦截（protocol-spec §10 第 3 条）——按归一
+                # 化后的会话键黏性分桶，与落行共用同一把键；命中 →
+                # Go 处理（原始请求逐字节转交，Go 侧 S4 自带同口径
+                # 键归一化、终态与本地一致），未命中/回落 → 落回下面
+                # 的原处理函数。body 非 dict 时无键可凭，恒不拦截。
+                _fwd = _maybe_go_proto_session(
+                    request, user, db, body.get("PlaySessionId"), _kind)
+                if _fwd is not None:
+                    return _fwd
             # 原处理函数是同步 def（拆分后跑在线程池）时不 await，直接取返回值
             result = _original(request, user, db)
             if inspect.isawaitable(result):
