@@ -19,7 +19,6 @@ import os
 
 os.environ.setdefault("DATABASE_TYPE", "sqlite")
 os.environ.setdefault("REDIS_ENABLED", "false")
-os.environ["OBSERVABILITY_ENABLED"] = "1"
 
 import pytest
 
@@ -28,7 +27,12 @@ from backend.emby_server import observability as obs
 
 
 @pytest.fixture(autouse=True)
-def _reset():
+def _reset(monkeypatch):
+    # OBSERVABILITY_ENABLED 按用例期设（monkeypatch）：导入期写 env
+    # 会被 test_zz_env_import_hygiene 判违规（收集期污染同进程
+    # 其他用例，#1888/#1891 同形态）。observability.enabled() 是
+    # 每次调用时读 env，用例期设置即可生效。
+    monkeypatch.setenv("OBSERVABILITY_ENABLED", "1")
     obs.reset_metrics()
     rt._reset_for_tests()
     yield
