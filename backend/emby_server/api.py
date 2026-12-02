@@ -6842,7 +6842,16 @@ async def playback_info(
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
 ):
-    await request.body()             # 先把原始体读进缓存：灰度转发要用，下面的 json() 走同一份缓存
+    # 先把原始体读进缓存：灰度转发要用，下面的 json() 走同一份缓存。
+    # 预读必须 fail-safe：体通道不可用（直调 handler 的测试形态、
+    # 通道已被占用）时 body() 会抛 RuntimeError——吞掉跳过转发：
+    # _body 未缓存，框架按「体不可读→不转发」留本地（_forward_
+    # body），本体 json() 本就 try/except 容错、行为与无预读时
+    # 逐字一致，绝不让预读异常冒出 handler。
+    try:
+        await request.body()
+    except Exception:  # noqa: BLE001 — 预读失败只跳过灰度转发
+        pass
     # Go proto 灰度·播放片（G5）：命中 → Go 组装，未命中/回落 → 本地组装
     _fwd = _maybe_go_proto_playback(request, user, db)
     if _fwd is not None:

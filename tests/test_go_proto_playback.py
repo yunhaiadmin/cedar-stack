@@ -536,3 +536,77 @@ def test_router_session_stickiness_both_directions(wired):
         f"/emby/Items/{g}/PlaybackInfo",
         f"/emby/Items/{g}/PlaybackInfo",
     ]
+
+
+# ---------------------------------------------------------------------------
+# 回归（#610 返修）：handler 顶部预读 fail-safe
+# ---------------------------------------------------------------------------
+
+def test_handler_unreadable_body_falls_back_to_local(db, monkeypatch):
+    """Request 无 receive 通道（既有测试直调 handler 的形态）时，
+    顶部 ``await request.body()`` 必抛 RuntimeError（Receive
+    channel has not been made available）。预读必须 fail-safe：
+    跳过灰度转发、本地正常组装，绝不让异常冒出 handler。本体
+    读体（request.json()）本就 try/except 容错，此形态下原行为
+    是 body={} 照常组装。本例灰度开到 playback=100 并挂 mock
+    Go：体不可读 → 框架按「体不可读→不转发」留本地
+    （_forward_body），Go 零命中、响应为本地组装体。"""
+    import uuid
+    from datetime import datetime
+
+    from backend.emby_server import api, delivery_plan, playback_gate
+    from backend.emby_server import probe_worker, stream_accel
+    from backend.emby_server import transfer_variant as _tv
+
+    user = base_models.WebUser(username="g5fix", password_hash="x",
+                               is_active=True)
+    db.add(user)
+    lib = em.Library(guid=uuid.uuid4().hex, name="影库",
+                     collection_type="movies", is_enabled=True)
+    db.add(lib)
+    db.flush()
+    item = em.MediaItem(
+        guid=uuid.uuid4().hex, library_id=lib.id, item_type="movie",
+        name="回归片", sort_name="回归片",
+        file_path="mount://1/MoviePilot/电影/回归片/R.mkv",
+        is_hidden=False, date_added=datetime.now(),
+        height=1080, width=1920, size=1_000_000_000,
+        bitrate=8_000_000, duration_ticks=36_000_000_000,
+        container="mkv")
+    db.add(item)
+    db.commit()
+    db.refresh(user)
+    db.refresh(item)
+    guid = item.guid
+
+    monkeypatch.setattr(api, "ensure_playback_allowed",
+                        lambda db_, u_: None)
+    monkeypatch.setattr(api, "_library_scope", lambda db_, u_: None)
+    monkeypatch.setattr(playback_gate, "binding_required_for_item",
+                        lambda db_, it: False)
+    monkeypatch.setattr(probe_worker, "maybe_enqueue",
+                        lambda db_, it: None)
+    monkeypatch.setattr(delivery_plan, "spawn_ensure_plan",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(stream_accel, "rewrite_playback_urls_unified",
+                        lambda db_, s, base: (s, None))
+    monkeypatch.setattr(_tv, "resolve_play_file_id",
+                        lambda db_, it, u: ("", None))
+
+    hits = []
+
+    def handler(request):
+        hits.append(str(request.url))
+        return httpx.Response(200, content=b"GO-PROTO")
+
+    _patch_go(monkeypatch, handler)
+    _set(db, go_proto_enabled="true", go_proto_percent_playback="100",
+         go_proto_base_url="http://go:18083")
+
+    # POST + content-length 非空、无 receive 通道：body() 必抛错。
+    req = _request(path=f"/emby/Items/{guid}/PlaybackInfo",
+                   headers={"Content-Length": "42"}, method="POST")
+    resp = asyncio.run(api.playback_info(
+        guid, req, user_id="", user=user, db=db))
+    assert hits == []
+    assert resp["MediaSources"][0]["Id"] == guid
