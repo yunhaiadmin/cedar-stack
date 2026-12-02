@@ -519,6 +519,14 @@ class TestStartup:
             snap = worker_registry.snapshot()
             assert snap["probe_dispatcher"]["alive"]
             assert snap["probe_triage"]["alive"]
+            # 先停掉后台监督循环：它每 30 秒也会调 supervise_once()，且是
+            # 模块全局常驻线程（全量套件里前面用例起过后一直活着）。若它
+            # 的 tick 恰好落在下面手动制造的死亡窗口内，同一线程会被重启
+            # 两次、restarts 变成 2——全量冒烟 #1310 与 #601 的 CI 正是
+            # 这么红的（restarts==2）。停掉后，本用例内 supervise_once()
+            # 是唯一重启者，restarts==1 是确定性的；start() 会按需重建
+            # 监督线程（ensure_supervisor 幂等），别的用例不受影响。
+            worker_registry.stop_supervisor()
             # 模拟线程静默死亡：_stop_event 是 dispatcher 与 triage 共用的
             # 停止信号（两循环都以它为退出条件），所以两线程都会死；
             # 必须把两线程都 join 到已退出再跑监督，否则监督结果取决于
