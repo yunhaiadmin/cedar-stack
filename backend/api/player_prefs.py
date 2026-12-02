@@ -20,6 +20,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from backend import go_biz
 from backend import player_prefs as prefs_core
 from backend.api.user import get_current_user
 from backend.database import get_db
@@ -33,7 +34,13 @@ router = APIRouter(prefix="/api/user/player-preferences", tags=["player-prefs"])
 def fetch_player_preferences(
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return {"preferences": prefs_core.get_player_preferences(db, user.id)}
 
 
@@ -43,6 +50,13 @@ async def save_player_preferences(
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Go biz 灰度·账号分面（G8）：先缓存原始体供写面转发用，
+    # 命中灰度 → Go 组装；未命中/回落 → 本地组装（与开关关时
+    # 逐字一致，下面的 body 读取复用同一缓存）。
+    await request.body()
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     raw = await request.body()
     if len(raw) > prefs_core.MAX_PREFS_BYTES:
         raise HTTPException(status_code=400, detail="播放器设置过大")

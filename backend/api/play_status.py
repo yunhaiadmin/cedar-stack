@@ -29,10 +29,10 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.database import get_db
 from backend.api.user import get_current_user
 from backend.emby_server import models as em
@@ -408,7 +408,13 @@ def play_status(
     item_id: str,
     db: Session = Depends(get_db),
     user: models.WebUser = Depends(get_current_user),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     item = _resolve_item_ref(db, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="条目不存在")

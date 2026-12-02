@@ -17,7 +17,7 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import admin_roles, models
+from backend import admin_roles, go_biz, models
 from backend.api.admin_core import (
     _audit,
     _log_out,
@@ -172,7 +172,14 @@ class AdminMeResponse(BaseModel):
 @admin_router.get("/auth/me", response_model=AdminMeResponse)
 def admin_me(
     current_admin: models.WebUser = Depends(get_current_admin),
+    request: Request = None,
+    db: Session = Depends(get_db),
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     perms = admin_roles.permission_payload(current_admin)
     return AdminMeResponse(
         id=current_admin.id,
@@ -206,6 +213,11 @@ def admin_change_password(
     """
     # A-004（360° 审计 R1）：旧密码校验按登录同口径限流（8 次/分钟，
     # 桶按 IP+管理员），失败落安全日志（此前无限流、仅成功写审计）。
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     allowed, retry_after = check_rate_limit(
         f"admin_change_password:{client_ip(http_request)}:{current_admin.id}", 8, 60)
     if not allowed:
@@ -259,6 +271,11 @@ def admin_logout(
     如请求体附带 refresh_token，一并吊销（防"已登出"的会话被 refresh 续签）。
     只吊销属于当前管理员自己的 refresh token，防止跨用户吊销。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     from backend.security import decode_token, revoke_jti
 
     # 登出是安全动作，记审计（与 change-password 同口径；revoke_jti 内部会 commit，

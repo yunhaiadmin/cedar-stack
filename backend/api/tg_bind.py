@@ -9,10 +9,10 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.user import get_current_user
 from backend.database import get_db
 from backend.ratelimit import check_rate_limit
@@ -25,7 +25,13 @@ router = APIRouter(prefix="/api/user/telegram", tags=["用户端-TG绑定"])
 def create_bind_code(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     allowed, _ = check_rate_limit(f"tg-bind:{current_user.id}", 5, 60)
     if not allowed:
         raise HTTPException(429, "操作过于频繁，请稍后再试")
@@ -38,7 +44,13 @@ def create_bind_code(
 def verify_bind_code(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     allowed, _ = check_rate_limit(f"tg-bind:{current_user.id}", 5, 60)
     if not allowed:
         raise HTTPException(429, "操作过于频繁，请稍后再试")
@@ -56,7 +68,13 @@ def verify_bind_code(
 def bind_status(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return get_bind_status(db, current_user)
 
 
@@ -64,7 +82,13 @@ def bind_status(
 def unbind(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     allowed, _ = check_rate_limit(f"tg-bind:{current_user.id}", 5, 60)
     if not allowed:
         raise HTTPException(429, "操作过于频繁，请稍后再试")

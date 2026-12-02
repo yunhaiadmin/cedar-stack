@@ -15,7 +15,7 @@ import logging
 from sqlalchemy import func
 
 from backend.database import get_db
-from backend import codes, devices, library_scope, media_seek, models, realms, sub_accounts
+from backend import codes, devices, go_biz, library_scope, media_seek, models, realms, sub_accounts
 from backend.emby_server.api import season_poster_url
 from backend.db_retry import commit_with_retry
 from backend.notifications import get_notification_service, AdminEvent
@@ -1745,8 +1745,14 @@ def redeem_membership_code(
 async def get_my_devices(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我的播放设备：用于查看已在哪些客户端登录，并清理不再使用的设备"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     now = datetime.now()
     cutoff = now - timedelta(days=devices.ACTIVE_DEVICE_DAYS)
     rows = devices.list_devices(db, current_user.id)
@@ -1786,8 +1792,15 @@ def stream_ranges(
     exp: int,
     sign: str,
     current_user: models.WebUser = Depends(get_current_user),
+    request: Request = None,
+    db: Session = Depends(get_db),
 ):
     """本次播放最近 3 笔流请求 Range（播放页诊断区用）"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import play_sign as _ps
 
     if not _ps.verify_play_sign(current_user.id, item_id, exp, sign):
@@ -1802,8 +1815,14 @@ async def remove_my_device(
     device_id: str,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """移除设备并吊销其令牌（对应客户端需重新登录）"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     ok = devices.remove_device(db, current_user.id, device_id, revoke_tokens=True)
     if not ok:
         raise HTTPException(status_code=404, detail="设备不存在")
@@ -1828,6 +1847,7 @@ async def remove_my_device(
 def my_network_info(
     request: Request,
     current_user: models.WebUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """当前请求的网络信息（测速页卡三）：来源 IP 打码回显 + 地区。
 
@@ -1838,6 +1858,11 @@ def my_network_info(
     - 运营商没有可信离线来源，恒回 None（前端 --，与友站一致）。
     推导细节见 backend/network_info.py。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="account")
+    if _fwd is not None:
+        return _fwd
     from backend import network_info as _ni
     from backend.ratelimit import client_ip as _client_ip
 

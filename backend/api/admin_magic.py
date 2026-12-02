@@ -31,7 +31,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import admin_roles, models
+from backend import admin_roles, go_biz, models
 from backend.api.admin_core import _audit, admin_router, get_current_admin
 from backend.authlog import client_ip as log_ip, record_event, user_agent
 from backend.database import get_db
@@ -263,8 +263,14 @@ def _link_status(db: Session, admin: models.WebUser) -> dict:
 def admin_magic_link_status(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """自己那条免登录链接的状态（永不回显明文与哈希）。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     return _link_status(db, current_admin)
 
 
@@ -280,6 +286,11 @@ def admin_magic_link_generate(
     站点地址取 SystemConfig 的 site_url（缺失时回落 site_base_url），
     都没配时只回相对路径，前端按当前源补全展示。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     raw = secrets.token_urlsafe(_TOKEN_BYTES)
     now = datetime.now()
     link = db.query(models.AdminMagicLink).filter(
@@ -310,6 +321,11 @@ def admin_magic_link_disable(
     db: Session = Depends(get_db),
 ):
     """停用自己的免登录链接（幂等：没有链接时同样回成功）。"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     link = db.query(models.AdminMagicLink).filter(
         models.AdminMagicLink.admin_user_id == current_admin.id,
     ).first()

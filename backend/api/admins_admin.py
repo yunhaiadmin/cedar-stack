@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import admin_roles, models
+from backend import admin_roles, go_biz, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.ratelimit import get_client_ip
@@ -113,8 +113,14 @@ def _parse_role(raw: Optional[str]) -> str:
 def list_admins(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """管理员清单（含角色元数据与「我」的身份，前端不再自己维护一份枚举）"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     users = _admins_query(db).order_by(models.WebUser.id).all()
     return {
         "admins": [_serialize(u) for u in users],
@@ -146,6 +152,11 @@ def grant_admin(
     管理员本身**不新建账号**：后台账号就是前台账号（同一套 token、同一个密码），
     所以这里只做「找到那个人 + 标记 + 定角色」，不涉及密码与注册。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     role = _parse_role(payload.role)
     username = (payload.username or "").strip()
     email = (payload.email or "").strip()
@@ -201,6 +212,11 @@ def update_admin(
     停用管理员 = 停用这个账号（``is_active``）：与用户页同一套语义，
     停用后连同前台登录一起失效（管理员身份不会比账号本身更宽）。
     """
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     user = _require_user(db, user_id)
     if not user.is_staff:
         raise HTTPException(status_code=400, detail="这个账号不是管理员")
@@ -258,6 +274,11 @@ def revoke_admin(
     db: Session = Depends(get_db),
 ):
     """撤销管理员（账号本身与会员、订阅都不受影响）"""
+    # Go biz 灰度·账号分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="account")
+    if _fwd is not None:
+        return _fwd
     user = _require_user(db, user_id)
     if not user.is_staff:
         raise HTTPException(status_code=400, detail="这个账号不是管理员")
