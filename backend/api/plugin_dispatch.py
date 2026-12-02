@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import get_current_admin
 from backend.api.user import get_current_user
 from backend.database import get_db
@@ -47,6 +47,14 @@ async def _read_body(request: Request):
 async def dispatch_user(plugin_id: str, path: str, request: Request,
                         current_user: models.WebUser = Depends(get_current_user),
                         db: Session = Depends(get_db)):
+    # Go biz 灰度·插件分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地宿主分发（与开关关时逐字一致）。
+    # 先缓存原始体供写面转发用（_read_body 复用同一缓存）。
+    await request.body()
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db,
+                                    face="plugins")
+    if _fwd is not None:
+        return _fwd
     body = await _read_body(request)
     status, payload = plugin_host.dispatch(
         db, plugin_id, "user", request.method, path,
@@ -85,6 +93,14 @@ def _audit_admin_dispatch(admin_id: int, plugin_id: str, method: str,
 async def dispatch_admin(plugin_id: str, path: str, request: Request,
                          admin: models.WebUser = Depends(get_current_admin),
                          db: Session = Depends(get_db)):
+    # Go biz 灰度·插件分面（G8）：同 dispatch_user 口径。转发
+    # 命中时宿主侧分发审计不写——Go 侧分发自带审计行（S1 对拍
+    # 口径），双边不重复记账。
+    await request.body()
+    _fwd = go_biz.maybe_forward_biz(request, admin, db,
+                                    face="plugins")
+    if _fwd is not None:
+        return _fwd
     body = await _read_body(request)
     status, payload = plugin_host.dispatch(
         db, plugin_id, "admin", request.method, path,

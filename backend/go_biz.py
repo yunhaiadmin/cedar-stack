@@ -13,8 +13,13 @@
    按 ``out_trade_no`` 查订单归属（一次主键只读查询，查不到订单
    仍捕获、``user_id`` 留空，驱动在重放时按影子库再归属）。
 
-本片**不写任何转发 / 切流逻辑**（切流是 G8 的事），不改变任何
-请求的实际走向；捕获在响应提交之后做，失败只记日志、不影响主流程。
+G9a 本片**不写任何转发 / 切流逻辑**，不改变任何请求的实际走向；
+捕获在响应提交之后做，失败只记日志、不影响主流程。切流网关
+（通用族判定＋分面判定＋转发/回落）由 G8 补全在本文件后半段
+（「通用网关」节）：判定序写死为**账本路径先查账本族、再查通用
+族**，账本路径不落通用族（防同用户双边混写）；本文件只立判定，
+账本转发是 G11 翻闸的事，``maybe_forward_biz`` 对账本判定一律
+返回 None 留 Python 落账。
 
 捕获清单（50 条，方法＋路径模板）＝ Go biz 写面中命中 S7 影子
 diff 28 张表的全部 HTTP 入口，逐条按 Go handler 的实际写表与
@@ -68,9 +73,11 @@ api 与 go-biz 任务容器同见；单写者＝只有 aetrix-api 写 /api 面�
 ``scripts/rotate_ledger_shadow.py``；翻闸后封存，长跑结束前不删）。
 """
 
+import hashlib
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 from urllib.parse import parse_qs
 
@@ -393,6 +400,559 @@ def resolve_capture_user_id(scope, db, body: bytes, query: bytes):
     if kind is not None:
         return resolve_callback_user_id(db, kind, body, query)
     return None
+
+
+# ---------------------------------------------------------------------------
+# 通用网关（G8：通用族判定＋分面判定＋转发/回落）
+#
+# 形态与 go_readapi.py / go_proto.py 同构（config_schema 注册键族
+# ＋本模块判定/分桶/转发/回落/打点＋handler 顶部拦截＋store 60s
+# 热读 fail-safe 默认关），分桶数学照 go_readapi 的 user_id 桶：
+# md5("go_biz:{user_id}") 前 8 位 hex % 100，同一用户恒落同一侧。
+#
+# 判定序（写死，设计稿 §1.3/§1.4）：
+#   1. 账本写面路径（CAPTURE_TABLE 命中）→ 先查账本族判定
+#      （ledger_go_enabled_for）：命中 kind="ledger"，未命中
+#      kind="python"——账本路径**不落通用族**，账目写不许被
+#      通用分桶/econ 面顺手捞去 Go 造成同用户双边混写；
+#   2. 其余路径 → 通用族判定：总开关 → 分面启用 → user_id →
+#      路径门 → 白名单 → percent 分桶。
+#
+# 回落口径（设计稿 §1.3，biz 写面比 readapi 严、照 proto writes）：
+#   - 读面（GET/HEAD）：传输失败/5xx（响应头出前）回落 Python，
+#     4xx 权威透传；
+#   - 写面（非账本）：仅未派发（连接/池超时/本地构造失败/体未
+#     缓存）可回落；已派发结果未知（派发后传输失败、Go 5xx）
+#     回 502＋结构化日志待对账，不重发；
+#   - 插件分发面：回落＝返回 None，handler 继续走 Python 插件
+#     宿主本地分发（宿主在 api 进程内仍在）。
+# ---------------------------------------------------------------------------
+
+KEY_GO_BIZ_ENABLED = "go_biz_enabled"
+KEY_GO_BIZ_PERCENT = "go_biz_percent"
+KEY_GO_BIZ_ALLOWLIST_USERS = "go_biz_allowlist_users"
+KEY_GO_BIZ_ALLOWLIST_PATHS = "go_biz_allowlist_paths"
+KEY_GO_BIZ_BASE_URL = "go_biz_base_url"
+
+#: 分面名（顺序即 G8 接线次序）→ 分面启用键。
+FACES = ("plugins", "account", "seek", "notify", "admin", "econ")
+
+
+def _face_key(face: str) -> str:
+    return f"go_biz_{face}_enabled"
+
+
+KEY_GO_BIZ_PLUGINS_ENABLED = _face_key("plugins")
+KEY_GO_BIZ_ACCOUNT_ENABLED = _face_key("account")
+KEY_GO_BIZ_SEEK_ENABLED = _face_key("seek")
+KEY_GO_BIZ_NOTIFY_ENABLED = _face_key("notify")
+KEY_GO_BIZ_ADMIN_ENABLED = _face_key("admin")
+KEY_GO_BIZ_ECON_ENABLED = _face_key("econ")
+
+GO_BIZ_PERCENT_DEFAULT = 0
+GO_BIZ_BASE_URL_DEFAULT = "http://aetrix-go-biz:18084"
+
+BIZ_DESCRIPTIONS = {
+    KEY_GO_BIZ_ENABLED: (
+        "Go 业务面灰度总开关（默认关；关=业务面全部走 Python "
+        "现行组装，一键回滚点）"),
+    KEY_GO_BIZ_PERCENT: (
+        "Go 业务面灰度比例（0–100，按用户稳定分桶，默认 0）"),
+    KEY_GO_BIZ_ALLOWLIST_USERS: (
+        "Go 业务面灰度用户白名单（逗号分隔的站内用户 id，"
+        "命中即走 Go，优先于比例）"),
+    KEY_GO_BIZ_ALLOWLIST_PATHS: (
+        "Go 业务面灰度路径门（逗号分隔的分面名或 / 路径前缀，"
+        "空=全部灰度面路径）"),
+    KEY_GO_BIZ_BASE_URL: (
+        "Go 业务面内网地址（默认 http://aetrix-go-biz:18084）"),
+    KEY_GO_BIZ_PLUGINS_ENABLED: (
+        "Go 业务面·插件分面启用（默认关；未启用=插件分发全走 "
+        "Python 宿主，启用后按比例＋白名单分桶）"),
+    KEY_GO_BIZ_ACCOUNT_ENABLED: (
+        "Go 业务面·账号分面启用（默认关，口径同插件分面）"),
+    KEY_GO_BIZ_SEEK_ENABLED: (
+        "Go 业务面·求片分面启用（默认关，口径同插件分面）"),
+    KEY_GO_BIZ_NOTIFY_ENABLED: (
+        "Go 业务面·通知分面启用（默认关，口径同插件分面）"),
+    KEY_GO_BIZ_ADMIN_ENABLED: (
+        "Go 业务面·管理分面启用（默认关；管理面不走比例爬坡，"
+        "白名单＋面内 100 一步到位）"),
+    KEY_GO_BIZ_ECON_ENABLED: (
+        "Go 业务面·经济读面启用（默认关；账本写面不归本面管，"
+        "归账本族单独判定）"),
+}
+
+#: 转发给 Go 的请求头名单：鉴权（门户 JWT，Go 按同口径复验）、
+#: 内容协商/类型、基址推导用转发头。
+_FORWARD_HEADERS = (
+    "Authorization", "Accept", "Content-Type",
+    "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-For",
+    "X-Aetrix-Real-IP-Mark",
+)
+
+#: Go 响应头透传名单（逐跳头由 httpx/Starlette 各自处理，
+#: 不透传）。
+_PASSTHROUGH_HEADERS = (
+    "Content-Type", "Content-Length", "ETag", "Last-Modified",
+    "Cache-Control", "Accept-Ranges", "Content-Range", "Vary",
+    "Expires", "Retry-After",
+)
+
+
+def _bool_config(db, key: str) -> bool:
+    """布尔键读取：未配行默认关；0/false/no/off 视为关。"""
+    raw = _raw_config(db, key).strip().lower()
+    if not raw:
+        return False
+    return raw not in _FALSE_WORDS
+
+
+def go_biz_enabled(db=None) -> bool:
+    """通用族总开关：未配行默认关（一键全量回滚点）。"""
+    return _bool_config(db, KEY_GO_BIZ_ENABLED)
+
+
+def go_biz_face_enabled(db, face: str) -> bool:
+    """分面启用键：面未启用→该面全走 Python；未知面名恒关。"""
+    if face not in FACES:
+        return False
+    return _bool_config(db, _face_key(face))
+
+
+def go_biz_percent(db=None) -> int:
+    """通用族比例（0–100）：未配/非法回默认 0，钳制 [0, 100]。"""
+    raw = _raw_config(db, KEY_GO_BIZ_PERCENT).strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return GO_BIZ_PERCENT_DEFAULT
+    return max(0, min(100, value))
+
+
+def go_biz_base_url(db=None) -> str:
+    """Go biz 内网地址：未配/空回默认服务名地址。"""
+    raw = _raw_config(db, KEY_GO_BIZ_BASE_URL).strip()
+    return raw or GO_BIZ_BASE_URL_DEFAULT
+
+
+def bucket_for_user(user_id) -> int:
+    """user_id 稳定分桶 0–99：md5("go_biz:{user_id}") 前 8 位
+    hex % 100（与 go_readapi 的 user_id 桶同数学、不同命名空间，
+    两条灰度互不牵连）。"""
+    raw = f"go_biz:{user_id}".encode("utf-8")
+    return int(hashlib.md5(raw).hexdigest()[:8], 16) % 100
+
+
+def _path_allowlist(db) -> frozenset:
+    """路径门条目 → frozenset[str]（分面名或 / 路径前缀）。"""
+    raw = _raw_config(db, KEY_GO_BIZ_ALLOWLIST_PATHS)
+    out = set()
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if part:
+            out.add(part)
+    return frozenset(out)
+
+
+def _path_scope_ok(db, face, path) -> bool:
+    """路径门：未配＝全路径可进；配了须分面名或路径前缀任一
+    命中（go_readapi 的端点范围门同口径）。"""
+    entries = _path_allowlist(db)
+    if not entries:
+        return True
+    if face and face in entries:
+        return True
+    if path:
+        for entry in entries:
+            if entry.startswith("/") and path.startswith(entry):
+                return True
+    return False
+
+
+def pick_go_biz(db=None, *, user_id=None, face=None, path=None) -> bool:
+    """通用族判定：本次请求是否交给 Go biz。
+
+    判定序：总开关关 → False；分面未启用（传了 face 时）→
+    False（面未启用是硬门，白名单也不放行）；无 user_id →
+    False；路径门不过 → False；用户白名单命中 → True；其余
+    按 user_id 稳定分桶 < 比例。
+    """
+    if not go_biz_enabled(db):
+        return False
+    if face is not None and not go_biz_face_enabled(db, face):
+        return False
+    if user_id is None:
+        return False
+    if not _path_scope_ok(db, face, path):
+        return False
+    if user_id in parse_allowlist_users(
+            _raw_config(db, KEY_GO_BIZ_ALLOWLIST_USERS)):
+        return True
+    pct = go_biz_percent(db)
+    if pct <= 0:
+        return False
+    if pct >= 100:
+        return True
+    return bucket_for_user(user_id) < pct
+
+
+def go_biz_route(db=None, *, user_id=None, face=None, path=None,
+                 method="GET"):
+    """热路径一站式判定：返回 (kind, base_url)。
+
+    kind ∈ {"ledger", "go", "python"}，判定序写死（模块头注）：
+    账本写面路径先查账本族（命中 "ledger"、未命中 "python"，
+    不落通用族）；其余路径查通用族（"go" / "python"）。
+    读/判定失败一律 ("python", 默认址)，等价于全关。
+    """
+    try:
+        base = go_biz_base_url(db)
+        if path and is_capture_path((method or "GET").upper(), path):
+            if ledger_go_enabled_for(db, user_id):
+                return "ledger", base
+            return "python", base
+        if pick_go_biz(db, user_id=user_id, face=face, path=path):
+            return "go", base
+        return "python", base
+    except Exception:  # noqa: BLE001 — 判定异常按关处理
+        return "python", GO_BIZ_BASE_URL_DEFAULT
+
+
+def config_payload(db=None):
+    """管理后台读取：当前值 + 默认值。"""
+    return {
+        "enabled": go_biz_enabled(db),
+        "percent": go_biz_percent(db),
+        "allowlist_users": sorted(parse_allowlist_users(
+            _raw_config(db, KEY_GO_BIZ_ALLOWLIST_USERS))),
+        "allowlist_paths": sorted(_path_allowlist(db)),
+        "faces": {face: go_biz_face_enabled(db, face)
+                  for face in FACES},
+        "base_url": go_biz_base_url(db),
+        "defaults": {
+            "enabled": False,
+            "percent": GO_BIZ_PERCENT_DEFAULT,
+            "base_url": GO_BIZ_BASE_URL_DEFAULT,
+        },
+    }
+
+
+def write_config(db, *, enabled: bool, percent: int,
+                 allowlist_users=(), allowlist_paths=(),
+                 faces=None, base_url: str = "") -> dict:
+    """管理后台写入：走 config_service 的 go_biz 家族校验
+    （比例越界抛 ValueError，端点转 400），保存即生效。"""
+    from backend import config_service
+
+    values = {
+        KEY_GO_BIZ_ENABLED: "true" if enabled else "false",
+        KEY_GO_BIZ_PERCENT: str(int(percent)),
+        KEY_GO_BIZ_ALLOWLIST_USERS: ",".join(
+            str(int(x)) for x in allowlist_users),
+        KEY_GO_BIZ_ALLOWLIST_PATHS: ",".join(
+            str(x) for x in allowlist_paths),
+        KEY_GO_BIZ_BASE_URL: str(base_url or ""),
+    }
+    for face, on in (faces or {}).items():
+        if face in FACES:
+            values[_face_key(face)] = "true" if on else "false"
+    config_service.save_config(db, values, schema="go_biz",
+                               descriptions=BIZ_DESCRIPTIONS)
+    return config_payload(db)
+
+
+# ---------------------------------------------------------------------------
+# 网关打点（进程内计数 + 日志；outcome= 口径与 go_readapi/go_proto 同形）
+# ---------------------------------------------------------------------------
+
+_COUNTERS = {"hit": 0, "fallback_transport": 0, "fallback_5xx": 0,
+             "dispatched_unknown": 0}
+_COUNTERS_LOCK = threading.Lock()
+
+
+def _count(kind):
+    with _COUNTERS_LOCK:
+        _COUNTERS[kind] = _COUNTERS.get(kind, 0) + 1
+
+
+def counters():
+    """灰度打点快照（命中/传输回退/5xx 回退/已派发结果未知）。"""
+    with _COUNTERS_LOCK:
+        return dict(_COUNTERS)
+
+
+# ---------------------------------------------------------------------------
+# 网关转发（原始请求转交 Go biz；逐字节保真）
+# ---------------------------------------------------------------------------
+
+_CLIENT = None
+_CLIENT_LOCK = threading.Lock()
+
+
+def _get_client():
+    """到 Go biz 的共享同步客户端（handler 在线程池里跑，
+    httpx.Client 本身线程安全）。connect/pool 超时压短：内网
+    服务连不上要立刻失败、好让调用方回落 Python 本地组装。"""
+    global _CLIENT
+    import httpx
+
+    if _CLIENT is not None and not _CLIENT.is_closed:
+        return _CLIENT
+    with _CLIENT_LOCK:
+        if _CLIENT is None or _CLIENT.is_closed:
+            _CLIENT = httpx.Client(
+                timeout=httpx.Timeout(connect=2.0, read=30.0,
+                                      write=10.0, pool=2.0),
+                limits=httpx.Limits(max_connections=64,
+                                    max_keepalive_connections=32,
+                                    keepalive_expiry=30.0),
+                follow_redirects=False,
+            )
+        return _CLIENT
+
+
+def _request_target(request):
+    """原始 path＋query（逐字节保真：用 ASGI scope 的 raw_path /
+    query_string，避免解码再编码把转义改样）。"""
+    scope = getattr(request, "scope", None) or {}
+    raw_path = scope.get("raw_path")
+    if raw_path:
+        path = raw_path.decode("latin-1")
+    else:
+        path = request.url.path
+    query = scope.get("query_string") or b""
+    if isinstance(query, bytes):
+        query = query.decode("latin-1")
+    return path, query
+
+
+def _forward_headers(request):
+    headers = {}
+    for name in _FORWARD_HEADERS:
+        value = request.headers.get(name)
+        if value:
+            headers[name] = value
+    host = request.headers.get("host")
+    if host:
+        headers["Host"] = host
+    return headers
+
+
+def _forward_body(request):
+    """返回 (可转发, body)：GET/HEAD 无体恒可转发；带体请求只在
+    Starlette 已缓存 body 时原样带上，声明非空体又未缓存 → 不可
+    转发（留 Python，防丢体）。与 go_proto 同口径。"""
+    method = (request.method or "GET").upper()
+    if method in ("GET", "HEAD"):
+        return True, None
+    body = getattr(request, "_body", None)
+    if body is not None:
+        return True, body
+    length = request.headers.get("content-length")
+    if length is None or length == "0":
+        if request.headers.get("transfer-encoding"):
+            return False, None
+        return True, b""
+    return False, None
+
+
+def _passthrough_response(request, resp, face):
+    """2xx/3xx/4xx 原样透传（4xx 是 Go 的权威错误，不回落）。"""
+    from starlette.responses import StreamingResponse
+
+    passthrough = {}
+    for name in _PASSTHROUGH_HEADERS:
+        value = resp.headers.get(name)
+        if value:
+            passthrough[name] = value
+    path = _request_target(request)[0]
+
+    def _body():
+        import httpx
+
+        try:
+            yield from resp.iter_bytes(256 * 1024)
+        except httpx.TransportError as exc:
+            # 响应头已发出：只结束本流（与 go_relay 同口径）。
+            logger.warning(
+                "go_biz outcome=stream_aborted face=%s "
+                "path=%s: %s", face, path, type(exc).__name__)
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001 — 关响应失败不外抛
+                pass
+
+    _count("hit")
+    logger.info(
+        "go_biz outcome=hit face=%s status=%s path=%s",
+        face, resp.status_code, path)
+    return StreamingResponse(_body(), status_code=resp.status_code,
+                             headers=passthrough)
+
+
+def forward_biz_read(request, *, base_url=None, face="-",
+                     client=None):
+    """读面转发（二态）：响应头到达前的传输失败与 Go 5xx →
+    返回 None 回落 Python；其余状态码与字节原样透传。"""
+    import httpx
+
+    base = (base_url or GO_BIZ_BASE_URL_DEFAULT).rstrip("/")
+    path, query = _request_target(request)
+    url = base + path + (("?" + query) if query else "")
+    client = client or _get_client()
+    try:
+        req = client.build_request(request.method or "GET", url,
+                                   headers=_forward_headers(request))
+        resp = client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        _count("fallback_transport")
+        logger.warning(
+            "go_biz outcome=fallback reason=transport face=%s "
+            "path=%s: %s", face, path, type(exc).__name__)
+        return None
+    if resp.status_code >= 500:
+        _count("fallback_5xx")
+        logger.warning(
+            "go_biz outcome=fallback reason=upstream_5xx "
+            "face=%s path=%s status=%s",
+            face, path, resp.status_code)
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 — 关响应失败不外抛
+            pass
+        return None
+    return _passthrough_response(request, resp, face)
+
+
+def _is_undispatched_transport(exc):
+    """写面回落判定：这个传输异常是否属于「请求未派发」。
+
+    未派发＝连接没建起来（ConnectError/ConnectTimeout）、没抢到
+    连接池（PoolTimeout）——请求根本没离开本进程，落回 Python
+    重跑不会重复写。其余传输异常（读/写超时、连接中途断、协议
+    错）都发生在请求已送出之后：Go 可能已经落库，结果未知。
+    与 go_proto 的写面分类同口径。
+    """
+    import httpx
+
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout,
+                            httpx.PoolTimeout))
+
+
+def _unknown_outcome_response():
+    """写面已派发结果未知的回话：502＋detail JSON（与 Go 侧错误
+    体同形状），不重发、不回落，待结构化日志对账。"""
+    from starlette.responses import JSONResponse
+
+    return JSONResponse({"detail": "Bad Gateway"}, status_code=502)
+
+
+def forward_biz_write(request, *, base_url=None, face="-",
+                      client=None):
+    """写面转发（三态，与 go_proto 的 forward_proto_writes 同口径）：
+
+    - StreamingResponse：2xx/3xx/4xx 原样透传（4xx 权威）；
+    - None：未派发（连接/池/本地构造失败、体不可读）→ 调用方
+      落回 Python 本地组装，不会重复写；
+    - 502 JSONResponse：已派发结果未知（派发后传输失败、Go
+      5xx）→ 不重发、不回落，调用方原样回给客户端待对账。
+    """
+    import httpx
+
+    ok_body, body = _forward_body(request)
+    if not ok_body:
+        # 体没读到就没派发：留 Python（与读面同口径）。
+        _count("fallback_transport")
+        logger.warning(
+            "go_biz outcome=fallback reason=unreadable_body "
+            "face=%s path=%s", face, _request_target(request)[0])
+        return None
+    base = (base_url or GO_BIZ_BASE_URL_DEFAULT).rstrip("/")
+    path, query = _request_target(request)
+    url = base + path + (("?" + query) if query else "")
+    client = client or _get_client()
+    try:
+        req = client.build_request(request.method or "GET", url,
+                                   headers=_forward_headers(request),
+                                   content=body)
+    except httpx.HTTPError as exc:
+        # 本地构造失败（URL 非法等配置问题）：未派发，回落。
+        _count("fallback_transport")
+        logger.warning(
+            "go_biz outcome=fallback reason=build_request "
+            "face=%s path=%s: %s", face, path, type(exc).__name__)
+        return None
+    try:
+        resp = client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        if _is_undispatched_transport(exc):
+            _count("fallback_transport")
+            logger.warning(
+                "go_biz outcome=fallback reason=transport "
+                "face=%s path=%s: %s",
+                face, path, type(exc).__name__)
+            return None
+        # 已派发、结果未知：不重发不回落，回 502 待对账。
+        _count("dispatched_unknown")
+        logger.warning(
+            "go_biz outcome=dispatched_unknown reason=transport "
+            "face=%s path=%s: %s", face, path, type(exc).__name__)
+        return _unknown_outcome_response()
+    if resp.status_code >= 500:
+        # 响应已到达＝请求已被 Go 处理（或至少受理），写可能已
+        # 落库：不回落重跑，回 502 待对账（读面此处是回落）。
+        _count("dispatched_unknown")
+        logger.warning(
+            "go_biz outcome=dispatched_unknown reason=upstream_5xx "
+            "face=%s path=%s status=%s",
+            face, path, resp.status_code)
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 — 关响应失败不外抛
+            pass
+        return _unknown_outcome_response()
+    return _passthrough_response(request, resp, face)
+
+
+def forward_biz(request, *, base_url=None, face="-", client=None):
+    """按方法分派读/写转发：GET/HEAD 走读面二态，其余走写面
+    三态。"""
+    method = (request.method or "GET").upper()
+    if method in ("GET", "HEAD"):
+        return forward_biz_read(request, base_url=base_url,
+                                face=face, client=client)
+    return forward_biz_write(request, base_url=base_url,
+                             face=face, client=client)
+
+
+def maybe_forward_biz(request, user, db, *, face):
+    """handler 拦截点一站式入口（handler 顶部、鉴权依赖之后
+    调用）：命中灰度且 Go 健康 → 返回 Go 的响应；未命中/判定为
+    账本面/转发回落 → 返回 None，调用方走本地现行组装（与开关
+    关时逐字一致；写面已派发结果未知时返回 502 响应而非 None，
+    调用方原样返回）。
+
+    user 为 None 恒不转发：通用族按 user_id 分桶，无用户无从
+    分桶。账本判定（kind="ledger"）本片不接转发：一律返回
+    None 留 Python 落账，翻闸是 G11 的事。
+    """
+    if request is None or user is None:
+        return None
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        return None
+    try:
+        path = request.url.path
+        method = request.method or "GET"
+    except Exception:  # noqa: BLE001 — 拿不到路径/方法按未命中
+        return None
+    kind, base = go_biz_route(db, user_id=user_id, face=face,
+                              path=path, method=method)
+    if kind != "go":
+        return None
+    return forward_biz(request, base_url=base, face=face)
 
 
 # ---------------------------------------------------------------------------
