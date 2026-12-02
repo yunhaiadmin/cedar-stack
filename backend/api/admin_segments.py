@@ -6,8 +6,9 @@ CRUD / 优先级 / suppress 语义，避免两套口径。写操作记审计。
 """
 
 from __future__ import annotations
+from backend import go_biz
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -50,7 +51,12 @@ def _find_segment(db: Session, segment_id: int) -> em.MediaSegment:
 
 
 @router.get("/items/{guid_or_id}/segments")
-def list_segments(guid_or_id: str, db: Session = Depends(get_db)):
+def list_segments(guid_or_id: str, db: Session = Depends(get_db), staff=Depends(require_staff), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = _find_item(db, guid_or_id)
     rows = segments.all_segments(db, item)
     return {
@@ -66,7 +72,12 @@ def list_segments(guid_or_id: str, db: Session = Depends(get_db)):
 @router.post("/items/{guid_or_id}/segments")
 def create_segment(guid_or_id: str, body: SegmentBody,
                    admin=Depends(require_staff),
-                   db: Session = Depends(get_db)):
+                   db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = _find_item(db, guid_or_id)
     row = segments.create_manual_segment(
         db, item, body.segment_type, body.start_ticks, body.end_ticks)
@@ -81,7 +92,12 @@ def create_segment(guid_or_id: str, body: SegmentBody,
 
 @router.delete("/segments/{segment_id}")
 def delete_segment(segment_id: int, admin=Depends(require_staff),
-                   db: Session = Depends(get_db)):
+                   db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = _find_segment(db, segment_id)
     if row.source != "manual":
         raise HTTPException(
@@ -98,7 +114,12 @@ def delete_segment(segment_id: int, admin=Depends(require_staff),
 @router.post("/segments/{segment_id}/suppress")
 def suppress_segment(segment_id: int, body: SuppressBody,
                      admin=Depends(require_staff),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = _find_segment(db, segment_id)
     segments.set_suppressed(db, row, body.is_suppressed)
     _audit(db, getattr(admin, "id", None), "media_segment.suppress",

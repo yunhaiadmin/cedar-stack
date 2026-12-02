@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from backend import go_biz
 
 import logging
 import os
@@ -19,7 +20,7 @@ import time
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -123,11 +124,17 @@ def preview_library_cover(
     lib_id: int,
     payload: dict,
     db: Session = Depends(get_db),
+    staff=Depends(require_staff), request: Request = None,
 ):
     """按传入的模板/标题渲染一张预览图，**不落库**
 
     管理员每改一个字就调一次，所以不写盘、不动 cover_path，只回图片字节。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lib = _load_library(db, lib_id)
     template = _validate_template(payload.get("template"))
     data = render_cover_bytes(
@@ -156,8 +163,14 @@ def render_library_cover(
     lib_id: int,
     payload: dict,
     db: Session = Depends(get_db),
+    staff=Depends(require_staff), request: Request = None,
 ):
     """按传入配置生成并保存封面（落库 + 落盘），返回新的封面 URL"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     # F-P1-21：按 lib_id 加锁，防与后台 worker 交错覆盖。
     # 同一库正在渲染时，同步保存等待或直接拒绝，避免配置与文件互相覆盖。
     with _COVER_LOCK:
@@ -374,8 +387,14 @@ def stop_cover_worker(timeout: float = 5.0) -> None:
 def regenerate_library_cover(
     lib_id: int,
     db: Session = Depends(get_db),
+    staff=Depends(require_staff), request: Request = None,
 ):
     """按库里已保存的模板/标题重新生成（刮削补完新片后点一下就换新封面）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     lib = _load_library(db, lib_id)
     try:
         _regen_result = regenerate_cover_for_library(db, lib)

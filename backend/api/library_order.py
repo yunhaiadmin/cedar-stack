@@ -9,8 +9,9 @@ Library.sort_order：0 = 未设序。Views 只在任一库 sort_order 非零时
 """
 
 from __future__ import annotations
+from backend import go_biz
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -35,12 +36,17 @@ class OrderIn(BaseModel):
 
 
 @router.get("/order")
-def get_library_order(db: Session = Depends(get_db)):
+def get_library_order(db: Session = Depends(get_db), staff=Depends(require_staff), request: Request = None):
     """当前库顺序（供管理端拖拽列表回显）。
 
     与 api.user_views 的 Views 顺序同一口径：已设序的在前（按
     sort_order 升序），未设序（0）的排在已设之后、按 id 自然序。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     libs = db.query(em.Library).all()
     libs = sorted(
         libs,
@@ -59,8 +65,14 @@ def get_library_order(db: Session = Depends(get_db)):
 def set_library_order(
     payload: OrderIn,
     db: Session = Depends(get_db),
+    staff=Depends(require_staff), request: Request = None,
 ):
     """批量设序：orders 里出现未知库 → 400（整单不写）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     ids = [o.library_id for o in payload.orders]
     known = {
         lib.id

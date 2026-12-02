@@ -18,11 +18,11 @@ import logging
 import os
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 
-from backend import config_service, models, system_alerts
+from backend import go_biz, config_service, models, system_alerts
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 
@@ -98,8 +98,14 @@ def _sanitize_rule_input(req: RuleUpsertRequest) -> dict:
 def list_alert_rules(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """列出全部事件型告警规则（不存在时先按内置默认播种）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     system_alerts.ensure_default_rules(db)
     rules = db.query(models.AlertRule).filter(
         models.AlertRule.event_type.isnot(None)
@@ -118,8 +124,14 @@ def update_alert_rule(
     req: RuleUpsertRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """修改一条规则的阈值 / 渠道 / 接收人 / 冷却 / 严重度 / 开关。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rule = db.query(models.AlertRule).filter(
         models.AlertRule.id == rule_id,
         models.AlertRule.event_type.isnot(None),
@@ -163,8 +175,14 @@ class AlertSettingsRequest(BaseModel):
 def get_alert_settings(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """告警总开关、检查间隔、webhook 配置（secret 只返回是否已设置，不回显）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {
         "enabled": system_alerts.enabled(db),
         # R16 P3-5：环境变量设了"0"也算 env 在控制（实际 effective 是关）
@@ -185,10 +203,16 @@ def update_alert_settings(
     req: AlertSettingsRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """总开关 / 检查间隔 / webhook 配置（环境变量优先：设置了环境变量时
     DB 开关不生效）。只应用请求里非 None 的字段——部分更新不会误关总开关
     （R16 P1-1）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     changed: dict = {}
     values: dict = {}  # 实际落库的 {SystemConfig 键: 待校验值}（走 config_service 统一通道）
 
@@ -249,12 +273,18 @@ def list_alerts(
     limit: int = 50,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """告警记录：open（待处理）/ acknowledged（已确认）/ resolved（已恢复）/ all。
 
     R16 P2-1：joinedload 预取 rule，一次查完（以前逐行懒加载，最坏 200 次查询）。
     R16 P1-2/P2-3：返回 notified_ok（区分已送达/发送失败）与 acknowledged_at。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     q = db.query(models.Alert).options(joinedload(models.Alert.rule))
     if status in ("open", "resolved", "acknowledged"):
         q = q.filter(models.Alert.status == status)
@@ -284,6 +314,7 @@ def ack_alert(
     alert_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """手动确认一条告警（open → acknowledged）。
 
@@ -291,6 +322,11 @@ def ack_alert(
     acknowledged）；条件恢复后自动 resolved（生命周期闭环）。R16 P3-4：
     记录确认时间（把原来没用到的 datetime 导入用起来）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from datetime import datetime
     row = db.query(models.Alert).filter(models.Alert.id == alert_id).first()
     if row is None:
@@ -314,11 +350,17 @@ async def send_test_alert(
     req: TestAlertRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """发一条测试告警（走真实渠道，只发给当前管理员，用于验证渠道配置）。
 
     总开关关闭时也允许测试——否则配完渠道没法验证。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     channel = req.channel if req.channel in ALLOWED_CHANNELS else "in_app"
     from backend import notifications as _ntf
     svc = _ntf.get_notification_service()

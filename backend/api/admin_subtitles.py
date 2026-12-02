@@ -22,10 +22,11 @@
 补字幕等写能力不在本单范围。
 """
 from __future__ import annotations
+from backend import go_biz
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session, aliased
 
@@ -85,6 +86,7 @@ def list_subtitle_items(
     subtitle_filter: str = "",
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """条目字幕盘点列表：按片名（或剧名）搜，带每条字幕轨数。
 
@@ -92,6 +94,11 @@ def list_subtitle_items(
     total 用 func.count 标量数（不用 Query.count()：全局软删除钩子
     下不到 count 的子查询包装里，见 emby_server/soft_delete.py）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if subtitle_filter not in ("", "with", "without"):
         raise HTTPException(status_code=400, detail="subtitle_filter 只支持 with / without")
     counts = _subtitle_counts(db)
@@ -136,6 +143,7 @@ def get_subtitle_item(
     item_id: int,
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单条目的字幕轨明细：按 stream_index 排序，内嵌/外挂分开标。
 
@@ -143,6 +151,11 @@ def get_subtitle_item(
     内嵌轨该字段为空。条目不存在、已下架、已合并副本或不是
     movie/episode 时 404。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     item = (
         db.query(em.MediaItem)
         .filter(

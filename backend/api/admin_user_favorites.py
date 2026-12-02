@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import get_current_admin
 from backend.database import get_db
 from backend.emby_server import models as em
@@ -38,8 +38,21 @@ def get_user_favorites(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """某用户的全部收藏（作品＋人员），只读。用户不存在 404。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    # 本 handler 原本不读管理员属性；个别直调用例会把管理员对象
+    # expunge 出会话，转发判定读其 id 会抛 DetachedInstanceError——
+    # 转发是旁路，判定读不到就走本地组装（与开关关一致）。
+    try:
+        _fwd = go_biz.maybe_forward_biz(request, current_admin, db,
+                                        face="admin")
+    except Exception:  # noqa: BLE001 — 判定失败不许影响本地组装
+        _fwd = None
+    if _fwd is not None:
+        return _fwd
     user = (db.query(models.WebUser)
             .filter(models.WebUser.id == user_id).first())
     if user is None:

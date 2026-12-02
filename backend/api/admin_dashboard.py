@@ -27,14 +27,14 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from backend.api.admin_core import admin_router, get_current_admin
-from backend.database import SessionLocal
+from backend.database import SessionLocal, get_db
 from backend.database import cache as _kv_cache
 from backend.emby_server.env_util import env_int
-from backend import models as base_models
+from backend import go_biz, models as base_models
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +366,7 @@ def _reset_snapshots() -> None:
 def dashboard_overview(
     days: int = 14,
     current_admin: base_models.WebUser = Depends(get_current_admin),
+    request: Request = None, db: Session = Depends(get_db),
 ):
     """仪表盘首屏聚合：一次返回 10 路数据。
 
@@ -373,6 +374,11 @@ def dashboard_overview(
     - ``parts``：各原接口响应的原样映射，采集失败的 part 为 null。
     - 老接口全部保留，本接口失败时前端回退逐个调用。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     days = max(1, min(int(days), 90))
     admin_id = current_admin.id
     parts = _cached_collect(admin_id, days)

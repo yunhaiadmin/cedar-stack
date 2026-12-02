@@ -35,7 +35,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Optional
 
-from backend import playback_policy
+from backend import go_biz, playback_policy
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
 from backend.ratelimit import get_client_ip
@@ -59,8 +59,14 @@ def _runtime(db: Session) -> dict:
 def get_play_lines(
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """单路径播放可观测快照（流量 / 本地缓存层 / CDN 域名状态）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return line_health.snapshot(db)
 
 
@@ -68,8 +74,14 @@ def get_play_lines(
 def get_play_risk(
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """播放风控看板（只读）：叠播 Top10 + Drive 调用计数"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return playback_risk.snapshot(db)
 
 
@@ -77,7 +89,13 @@ def get_play_risk(
 def get_playback_policy(
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return {
         "policy": playback_policy.policy_payload(db),
         "keys": dict(playback_policy.POLICY_KEYS),
@@ -97,6 +115,11 @@ def update_playback_policy(
     db: Session = Depends(get_db),
 ):
     """写回策略（只认白名单里的键，非法值保持原值不动）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     applied = playback_policy.write_policy(db, payload.policy)
     _audit(db, current_admin, "playback_policy_update", "system", None,
            {"applied": applied}, ip=_client_ip(request))
@@ -120,6 +143,11 @@ def import_stream_path_policies(
     幂等：只补（mount_id, prefix）缺失的行，不删、不改已有行；
     导入本身不切换策略来源——表里有行后下一次 load_policies 自然用表行。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import stream_limits
 
     result = stream_limits.import_config_policies(db)
@@ -142,6 +170,11 @@ def seed_stream_path_templates(
     幂等：按名查已存在再插，二次调用不产生重复行；与 import 端点同款
     鉴权（get_current_admin）与审计 + db.commit 口径。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import path_auth
 
     result = path_auth.ensure_seed_templates(db)
@@ -168,6 +201,7 @@ def transfer_variant_transfer(
     body: TransferRequest = TransferRequest(),
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """手动触发转存（管理端单条目「转存」按钮；转存变体第一步）。
 
@@ -176,6 +210,11 @@ def transfer_variant_transfer(
     force=True 为管理员显式越过 24h 节流（审计留痕）。只建队、不
     立即执行——工人守护按轮次跑（总闸关时工人空转，任务挂起）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
     from backend.emby_server import transfer_variant as _tv
 
@@ -210,9 +249,15 @@ def transfer_variant_unbind(
     item_id: int,
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """条目级解除绑定（回滚第 2 级）：该条目全部 ready 行变 released，
     下次播放回原件；行与副本文件都保留（不自动删）。无 ready 行 → 404。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import transfer_variant as _tv
 
     admin_id = getattr(current_admin, "id", None)
@@ -247,9 +292,15 @@ def list_transfer_variants(
     limit: int = 50,
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """转存副本登记列表（管理端专属口；fid 不是凭据，可见无妨）。
     按 id 倒序，limit 默认 50、上限 200。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     limit = max(1, min(limit, 200))
@@ -265,8 +316,14 @@ def list_transfer_jobs(
     limit: int = 50,
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """转存任务列表（管理端专属口；status 可选过滤，limit 同款）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     limit = max(1, min(limit, 200))
@@ -349,12 +406,18 @@ def get_direct_issue_logs(
     limit: int = 50,
     current_admin=Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """用户副本直链发放日志（防外流三件套之三，2026-10-28）。
 
     泄露后靠本口定位“哪次发放、发给谁、哪个副本”。since/until
     为 ISO 时间（非法格式回 400）；limit 默认 50、上限 200。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         since_dt = _parse_issue_time(since, "since")
         until_dt = _parse_issue_time(until, "until")

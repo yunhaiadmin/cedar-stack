@@ -1,10 +1,11 @@
 """后端服务状态 API：API 服务 + Worker 服务的健康状态"""
+from backend import go_biz
 import json
 import logging
 import os
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from backend.api.admin_core import _audit, get_current_admin
@@ -34,8 +35,13 @@ def _get_redis():
 
 
 @services_router.get("/services/status")
-def get_services_status(admin=Depends(get_current_admin), db: Session = Depends(get_db)):
+def get_services_status(admin=Depends(get_current_admin), db: Session = Depends(get_db), request: Request = None):
     """返回后端服务状态：API 自身 + Worker 心跳"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     now = time.time()
 
     # API 自身状态

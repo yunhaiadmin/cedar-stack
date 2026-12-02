@@ -31,6 +31,7 @@ status 取值：running（运行中）/ ok（正常）/ warning（留意）/
             error（异常）/ idle（空闲）/ disabled（已关闭）
 """
 from __future__ import annotations
+from backend import go_biz
 
 import json
 import logging
@@ -40,7 +41,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutTimeout
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -514,12 +515,17 @@ def _build_card(key: str, title: str, builder_name: str) -> dict:
 
 @tasks_router.get("/tasks/overview")
 def tasks_overview(db: Session = Depends(get_db),
-                   admin=Depends(get_current_admin)):
+                   admin=Depends(get_current_admin), request: Request = None):
     """任务总览：一次返回所有后台任务的状态、进度、开关。
 
     五个采集器并行执行（各持独立 Session，不跨线程共享），单个失败不影响其余卡片。
     db 参数保留作兼容（FastAPI 依赖注入/直接调用），采集实际使用线程内独立 Session。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     n = len(_BUILDERS)
     tasks: list = [None] * n
     # 单卡超时：某采集器 hang 住时只降级该卡，不拖住整个总览。
@@ -615,19 +621,29 @@ def list_transfer_jobs(db: Session, limit: int = 30) -> dict:
 
 @tasks_router.get("/tasks/transfer-jobs")
 def transfer_jobs(limit: int = 30, db: Session = Depends(get_db),
-                  admin=Depends(get_current_admin)):
+                  admin=Depends(get_current_admin), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return list_transfer_jobs(db, limit=limit)
 
 
 @tasks_router.get("/tasks/transfer-decision-rounds")
 def transfer_decision_rounds(limit: int = 50, scope: str = "",
                              db: Session = Depends(get_db),
-                             admin=Depends(get_current_admin)):
+                             admin=Depends(get_current_admin), request: Request = None):
     """转存/聚合决策留痕只读面（PanSave A 线 PR-1）：最近决策
     轮次列表（scope 可选 transfer_gate / upstream_aggregate），
     回答「这一轮自动决策凭什么这么判」。只读，不写库；聚合与
     字段口径在 transfer_decisions.list_recent_rounds 单点维护，
     本口不另发明字段。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import transfer_decisions
     return {
         "success": True,
@@ -638,12 +654,17 @@ def transfer_decision_rounds(limit: int = 50, scope: str = "",
 
 @tasks_router.get("/tasks/drive-error-summary")
 def drive_error_summary(days: int = 7, db: Session = Depends(get_db),
-                        admin=Depends(get_current_admin)):
+                        admin=Depends(get_current_admin), request: Request = None):
     """Drive 报错原因聚合只读面：近 N 天（默认 7）403/429 事件
     按 reason 总计 + 按（天, reason）计数，回答「撞限撞的是
     哪种限额」。事件由各中央出口经 drive_error_events 落库；
     只读，不写库；聚合口径在 drive_error_events.error_summary
     单点维护，本口不另发明字段。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import drive_error_events
     return {
         "success": True,
@@ -653,7 +674,7 @@ def drive_error_summary(days: int = 7, db: Session = Depends(get_db),
 
 @tasks_router.post("/tasks/transfer-jobs/{job_id}/cancel")
 def cancel_transfer_job(job_id: int, db: Session = Depends(get_db),
-                        admin=Depends(get_current_admin)):
+                        admin=Depends(get_current_admin), request: Request = None):
     """取消一条排队中的转存任务（带审计）。
 
     原子条件更新与工人认领互斥；没抢到（已被认领/已终态）回 409 并明示
@@ -661,6 +682,11 @@ def cancel_transfer_job(job_id: int, db: Session = Depends(get_db),
     终态类别落 ops_cancelled（操作者发起的取消独立落点，统计一律
     剔除，见 transfer_variant.OPS_CANCELLED_KIND 的来历注释）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
     from backend.emby_server.transfer_variant import OPS_CANCELLED_KIND
 

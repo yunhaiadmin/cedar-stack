@@ -14,11 +14,11 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models as base_models
+from backend import go_biz, models as base_models
 from backend.database import get_db
 from backend.emby_server import library_scan_presets as lsp
 from backend.emby_server import models as em
@@ -57,8 +57,14 @@ def list_visibility_tasks(
     page_size: int = Query(default=20, ge=1, le=100),
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """复核队列分页列表（默认全部状态、最新在前；status 可筛 pending 等）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         rows, total = vg.list_tasks(db, status=status, page=page,
                                     page_size=page_size)
@@ -77,8 +83,14 @@ def approve_visibility_task(
     task_id: int, body: ReviewRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """准入：任务 → approved，追加决策行与事件；不改变露出结果。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_task_or_404(db, task_id)
     try:
         task = vg.review_task(db, task_id, True, actor=staff.id,
@@ -95,8 +107,14 @@ def reject_visibility_task(
     task_id: int, body: ReviewRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """驳回：任务 → rejected，追加决策行与事件；不改变露出结果。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_task_or_404(db, task_id)
     try:
         task = vg.review_task(db, task_id, False, actor=staff.id,
@@ -115,8 +133,14 @@ def list_visibility_events(
     page_size: int = Query(default=50, ge=1, le=100),
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """事件流水只读列表（最新在前；item_id 可筛某条目）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows, total = vg.list_events(db, item_id=item_id, page=page,
                                  page_size=page_size)
     items = []
@@ -145,8 +169,14 @@ def get_library_scan_preset(
     library_id: int,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """某库的扫描预设策略（无行时返回 preset=null，意为走现行口径）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = (db.query(em.LibraryScanPreset)
            .filter(em.LibraryScanPreset.library_id == library_id).first())
     if row is None:
@@ -162,8 +192,14 @@ def put_library_scan_preset(
     library_id: int, body: ScanPresetRequest,
     staff: base_models.WebUser = Depends(require_staff),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """配置某库的扫描预设策略（一库一行，upsert；开关关时只存配置不生效）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, staff, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         row = lsp.upsert_policy(db, library_id, body.preset,
                                 body.extensions, body.path_filters)

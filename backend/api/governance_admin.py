@@ -13,11 +13,11 @@ import json
 from datetime import datetime
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import governance, models
+from backend import go_biz, governance, models
 from backend.api.admin_core import admin_router, get_current_admin, _audit
 from backend.database import get_db
 def _audit_row(row: models.GovernanceAuditLog, names: dict) -> dict:
@@ -46,8 +46,14 @@ def governance_audit_logs(
     target_id: Optional[int] = None,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """治理审计日志只读查询（管理员全量）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = governance.list_audit_logs(
         db, limit=limit, action=action or None,
         actor_user_id=actor_id, target_user_id=target_id,
@@ -65,8 +71,14 @@ def governance_audit_logs(
 def governance_freezes(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """当前生效中的治理停权列表。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     now = datetime.now()
     rows = (
         db.query(models.GovernanceFreeze)
@@ -106,8 +118,14 @@ def governance_freeze(
     req: FreezeRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """冻结指定用户的治理特权（不扣经验、不影响核心权益）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     user = db.query(models.WebUser).filter(models.WebUser.id == req.user_id).first()
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
@@ -136,8 +154,14 @@ def governance_freeze_release(
     req: FreezeReleaseRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """解封指定用户的治理停权。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     if governance.active_freeze(db, req.user_id) is None:
         raise HTTPException(status_code=404, detail="该用户没有生效中的治理停权")
     row = governance.release_governance_freeze(

@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import config_service, models
+from backend import go_biz, config_service, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.api.user import get_current_user
 from backend.config_schema import ConfigValueError
@@ -179,8 +179,14 @@ user_install_app_router = APIRouter(prefix="/api/user", tags=["安装应用"])
 def install_app_for_user(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """安装应用页数据：6 平台下载链接 + 服务器地址（仅播放资格下发）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return user_payload(db, current_user)
 
 
@@ -199,8 +205,14 @@ class InstallAppConfigRequest(BaseModel):
 def install_app_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """安装应用下载链接读取：全平台生效值 + 是否已配。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return admin_payload(db)
 
 
@@ -212,6 +224,11 @@ def install_app_update_config(
     db: Session = Depends(get_db),
 ):
     """安装应用下载链接保存：未知平台/坏链接 400；写时失效，用户端即时生效。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     values: dict[str, str] = {}
     for key, raw in (request.urls or {}).items():
         platform = _BY_KEY.get(key)

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import config_service, models
+from backend import go_biz, config_service, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.config_schema import ConfigValueError
 from backend.database import get_db
@@ -66,9 +66,15 @@ def _response(db: Session) -> dict:
 def get_site_drawer_config(
     db: Session = Depends(get_db),
     _admin: models.WebUser = Depends(get_current_admin),
+    request: Request = None,
 ) -> dict:
     """当前整份抽屉配置（未存过时返回默认值，含旧渠道回落结果，
     管理员看到的就是访客将看到的）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return _response(db)
 
 
@@ -81,6 +87,11 @@ def update_site_drawer_config(
 ) -> dict:
     """整份保存：结构非法（空标题/未知图标/危险链接/超量）→ 400
     且不落库；合法则落库并回读实际生效的结构。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         config_service.save_config(
             db,

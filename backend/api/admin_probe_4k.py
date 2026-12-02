@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import models
+from backend import go_biz, models
 from backend.api.admin_core import get_current_admin
 from backend.database import get_db
 
@@ -50,8 +50,14 @@ def list_probe_4k_results(
     outcome: str = "",
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """探针结果列表：created_at 倒序（同刻 id 倒序兜底），两项筛选。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.Probe4kResult)
     if item_guid.strip():
         query = query.filter(
@@ -90,8 +96,14 @@ def get_probe_4k_result(
     result_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """探针结果详情：含 payload 原文（原样下发，页面只展示不解析）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     row = db.query(models.Probe4kResult).filter(
         models.Probe4kResult.id == result_id).first()
     if row is None:

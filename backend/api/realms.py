@@ -17,12 +17,12 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import models, realms
+from backend import go_biz, models, realms
 from backend import servers as registry
 from backend.api.admin_core import _audit, get_current_admin
 from backend.api.pagination import pagination_params
@@ -113,7 +113,12 @@ def _summary(
 
 
 @router.get("")
-def list_realms(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db)):
+def list_realms(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = realms.list_realms(db)
     active = realms.active_realm(db)
     # 一次请求内复用同一份 stats / legacy_id：
@@ -133,8 +138,13 @@ def list_realms(_: models.WebUser = Depends(get_current_admin), db: Session = De
 
 
 @router.get("/overview")
-def realms_overview(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db)):
+def realms_overview(_: models.WebUser = Depends(get_current_admin), db: Session = Depends(get_db), request: Request = None):
     """只有各服的运营数据：给「数据概览」的服卡片用（不重复下发节点明细）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = realms.list_realms(db)
     # 与 list_realms 同口径复用：每服 stats 只算一遍，summary 吃同一份
     # （旧实现逐服算一遍后 _summary() 再对所有服重算一遍）。
@@ -161,7 +171,13 @@ def create_realm(
     payload: RealmPayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         realm = realms.create_realm(
             db, name=payload.name, slug=payload.slug, url=payload.url,
@@ -185,12 +201,18 @@ def realm_subscriptions(
     offset: int = 0,
     _: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """某个服的订阅清单（``realm_id=0`` = 全部服）
 
     与 ``/api/admin/economy/subscriptions`` 同形，差别是**按服过滤**：订阅是一个服一个的，
     后台默认就该只看当前服，跨服汇总需要显式传 0。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from datetime import datetime, timedelta
 
     from sqlalchemy import or_
@@ -290,7 +312,13 @@ def update_realm(
     payload: RealmUpdatePayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = realms.get_realm(db, realm_id)
     if not realm:
         raise HTTPException(404, "服不存在")
@@ -337,8 +365,14 @@ def list_realm_lines(
     realm_id: int,
     _: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """某个服的全部线路（含大类/配额/已用/剩余/主副标记）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = _realm_or_404(db, realm_id)
     return {"realm_id": realm.id, "realm_name": realm.name,
             "lines": realms.serialize_lines(db, realm)}
@@ -350,7 +384,13 @@ def create_realm_line(
     payload: RealmLinePayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = _realm_or_404(db, realm_id)
     try:
         line = realms.create_line(
@@ -375,7 +415,13 @@ def update_realm_line(
     payload: RealmLineUpdatePayload,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = _realm_or_404(db, realm_id)
     line = _line_or_404(db, realm, line_id)
     # 改选所属服 = 挪服：目标服必须存在（口径同服不存在 404）；
@@ -409,7 +455,13 @@ def delete_realm_line(
     line_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = _realm_or_404(db, realm_id)
     line = _line_or_404(db, realm, line_id)
     facts = {"realm_id": realm.id, "name": line.name, "url": line.url}
@@ -426,6 +478,7 @@ def reset_realm_line_traffic(
     line_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """重置一条线路的流量用量：统计起点拨到现在，重新计配额。
 
@@ -433,6 +486,11 @@ def reset_realm_line_traffic(
     可查），只是配额判定从新起点重新求和
     （backend/line_quota.reset_period）。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend import line_quota
 
     realm = _realm_or_404(db, realm_id)
@@ -453,8 +511,14 @@ def activate_realm(
     realm_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """切换面板当前操作的服（后台各页的作用域跟着切）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = realms.get_realm(db, realm_id)
     if not realm:
         raise HTTPException(404, "服不存在")
@@ -472,12 +536,18 @@ async def sync_realm_nodes(
     realm_id: int,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """重新体检该服的所有播放节点
 
     顺便把每台节点**自称**的服与负责的库带回来：配错 ``REALM`` / ``NODE_KEY``
     会表现成「客户端看不到任何库」，在这里当场就能看出来。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = admin.id          # 纯值：下面有提交，之后再读 ORM 属性会在事件循环上回查
 
     def load() -> tuple[Optional[models.ServerRealm], list, str]:
@@ -528,7 +598,13 @@ def delete_realm(
     move_to: Optional[int] = None,
     admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     realm = realms.get_realm(db, realm_id)
     if not realm:
         raise HTTPException(404, "服不存在")

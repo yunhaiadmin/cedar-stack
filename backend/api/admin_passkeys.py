@@ -22,7 +22,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend import account_security as sec
+from backend import go_biz, account_security as sec
 from backend import models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
@@ -58,8 +58,14 @@ def admin_list_user_passkeys(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """按用户列出 Passkey 凭据（账号恢复处置前的核对面）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     user = _get_user_or_404(db, user_id)
     rows = sec.list_passkeys(db, user_id)
     return {
@@ -80,6 +86,11 @@ def admin_revoke_user_passkey(
 ):
     """吊销单个凭据：凭据必须属于该用户，否则 404（不区分不存在/不归属，
     避免凭据 id 枚举）。吊销后该设备立即无法再用此 Passkey 登录。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     _get_user_or_404(db, user_id)
     row = (
         db.query(models.UserPasskey)

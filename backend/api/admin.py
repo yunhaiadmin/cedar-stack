@@ -277,6 +277,7 @@ def list_users(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """用户列表：搜索（用户名/邮箱模糊、公开 ID 精确）+ 状态筛选 + 注册渠道筛选 + 用户类型筛选 + 分页
 
@@ -285,6 +286,11 @@ def list_users(
     ``normal`` = 普通（无生效中订阅）。（原 welfare 公益类型已随福利
     服役族于 2026-11-14 删除，存量值按未筛选处理。）
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.WebUser)
     if search:
         like = f"%{search}%"
@@ -414,6 +420,7 @@ def update_user(
     request: UserUpdateRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """更新用户状态（禁用/启用/授权管理员）
 
@@ -423,6 +430,11 @@ def update_user(
       ``viewer``（再到「管理员」页调角色）——不再出现「空角色 = super」（S1）；
     - 目标是管理员时只有超级管理员能改（S2）；不能停用 / 撤销最后一个超级管理员。
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend import admin_roles
     from backend.api.admins_admin import (
         MAX_ADMINS,
@@ -495,8 +507,14 @@ def reset_user_password(
     request: UserResetPasswordRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """重置用户密码（账号统一后客户端登录验的也是这份密码，无第二份需同步）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     user = db.query(models.WebUser).filter(models.WebUser.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
@@ -527,8 +545,14 @@ async def send_user_message(
     request: UserMessageSendRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """给指定用户发送站内消息（校验 + 审计下放线程池）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
 
     def _prepare() -> None:
@@ -672,6 +696,7 @@ def set_registration_mode(
     request: RegistrationModeRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """设置注册模式：open 开放注册 / closed 关闭注册
 
@@ -682,6 +707,11 @@ def set_registration_mode(
     - ratelimit_max: 窗口内最大注册次数（必须 >= 1）
     - ratelimit_window: 窗口秒数（必须 >= 60）
     """
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     from backend.api.emby_portal import _normalize_registration_mode
 
     raw_mode = (request.mode or "").strip().lower()
@@ -738,8 +768,14 @@ def set_registration_mode(
 def get_registration_mode(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     # 一次查询取回全部键
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     rows = (
         db.query(models.SystemConfig)
         .filter(models.SystemConfig.key.in_([
@@ -833,8 +869,14 @@ def get_announcements(
     limit: int = 100,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """公告列表（管理端，含未启用项）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.Announcement)
     if active_only:
         query = query.filter(models.Announcement.is_active == True)  # noqa: E712
@@ -863,8 +905,14 @@ async def create_announcement(
     request: AnnouncementCreateRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """创建公告 - 保存后改发 TG 正式群（不再全员站内广播）"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
 
     def _create() -> int:
@@ -904,7 +952,13 @@ async def update_announcement(
     request: AnnouncementUpdateRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
 
     def _update() -> tuple[str, str]:
@@ -943,7 +997,13 @@ def delete_announcement(
     announcement_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     announcement = db.query(models.Announcement).filter(
         models.Announcement.id == announcement_id
     ).first()
@@ -1544,8 +1604,14 @@ def get_admin_logs(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """操作日志：筛选 + 真分页，响应改信封 ``{items, total}``（上限保持 500）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     query = db.query(models.AdminLog)
     if action_filter:
         query = query.filter(models.AdminLog.action == action_filter)

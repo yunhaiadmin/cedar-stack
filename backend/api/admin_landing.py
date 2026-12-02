@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend import config_service, models
+from backend import go_biz, config_service, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.config_schema import ConfigValueError
 from backend.database import get_db
@@ -100,9 +100,15 @@ def _response(db: Session) -> dict:
 def get_landing_content(
     db: Session = Depends(get_db),
     _admin: models.WebUser = Depends(get_current_admin),
+    request: Request = None,
 ) -> dict:
     """当前整份落地页文案（未存过时返回默认 = 现行写死文案，
     管理员看到的就是访客将看到的）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, _admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return _response(db)
 
 
@@ -115,6 +121,11 @@ def update_landing_content(
 ) -> dict:
     """整份保存：结构非法（标题/副文案为空、卖点卡不是 3 张、
     超长/超量）→ 400 且不落库；合法则落库并回读实际生效的结构。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         config_service.save_config(
             db,
@@ -145,6 +156,11 @@ def reset_landing_content(
 ) -> dict:
     """恢复默认文案：删除自定义行，官网立即回落现行写死文案
     （与 #391 隐私政策「清空 = 删行回落」同一口径）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         config_service.save_config(
             db,

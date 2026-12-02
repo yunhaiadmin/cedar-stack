@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend import config_service, danmu_api as danmu_api_core, models
+from backend import go_biz, config_service, danmu_api as danmu_api_core, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.config_schema import ConfigValueError
 from backend.database import get_db
@@ -69,8 +69,14 @@ def _config_payload(db: Session) -> dict:
 def danmu_lines_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """读取当前生效线路（默认值已代入，与用户端一致）+ 外部源两项。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     return _config_payload(db)
 
 
@@ -83,6 +89,11 @@ def danmu_lines_update_config(
 ):
     """保存线路表（+ 带了才改的外部源两项）：形状非法 400、整批
     不落库；保存后即时生效（store 写时失效）。"""
+    # Go biz 灰度·管理分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(raw_request, current_admin, db, face="admin")
+    if _fwd is not None:
+        return _fwd
     try:
         lines = danmu_api_core.validate_lines(
             [ln.model_dump() for ln in request.lines])
