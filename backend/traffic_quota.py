@@ -329,6 +329,49 @@ def usage_summary(db: Session, user_id: int,
 
 
 # ---------------------------------------------------------------------------
+# 成员个人流量上限（2026-12-02）：共享池之内的单人封顶
+# ---------------------------------------------------------------------------
+
+def member_cap_exhausted(db: Session, user_id: int,
+                         now: Optional[datetime] = None) -> bool:
+    """成员个人月度上限是否用尽（WebUser.member_traffic_quota_bytes）。
+
+    只对挂靠账号（parent_user_id 非空）且设了个人上限的人生效；
+    周期锚点＝个人重置日（member_reset_day），未设时团队成员走
+    团队周期、其余走自然月。用量按**成员本人** user_id 的计量日账
+    求和：团队成员归账记本人（teams.usage_attribution_user_id），
+    个人上限真实可拦；家庭子账号归账记主账号、个人用量没有独立
+    计量，本人日账恒为空 → 恒 False 不误拦（其个人上限只落列与
+    展示，拦截仍靠主账号共享池口径，见本批报告取舍说明）。
+    """
+    now = now or datetime.now()
+    user = db.get(models.WebUser, int(user_id))
+    if user is None or getattr(user, "parent_user_id", None) is None:
+        return False
+    cap = getattr(user, "member_traffic_quota_bytes", None)
+    if cap is None:
+        return False
+    reset_day = getattr(user, "member_reset_day", None)
+    if reset_day:
+        start, end = period_bounds(int(reset_day), now.date())
+    else:
+        from backend import teams as teams_service  # 懒引防循环
+        _team, role = teams_service.get_user_team(db, int(user_id))
+        if _team is not None and role == "member":
+            start, end = teams_service.team_period(_team, now)
+        else:
+            start, end = period_bounds(1, now.date())
+    rows = (db.query(em.TrafficUsageDaily)
+            .filter(em.TrafficUsageDaily.user_id == int(user_id),
+                    em.TrafficUsageDaily.day >= start,
+                    em.TrafficUsageDaily.day < end)
+            .all())
+    used = sum(int(r.relay_bytes or 0) + int(r.local_bytes or 0)
+               for r in rows)
+    return used >= int(cap)
+
+
+# ---------------------------------------------------------------------------
 # 购流量 · 时间换流量（成交走同步事务，不经计量模块）
 # ---------------------------------------------------------------------------
 

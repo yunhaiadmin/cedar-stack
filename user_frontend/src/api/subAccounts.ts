@@ -14,6 +14,10 @@ export interface SubAccountItem {
   username: string
   is_active: boolean
   created_at: string | null
+  /** 成员级设置（2026-12-02）：未设为 null，展示回落主账号口径 */
+  member_expires_at: string | null
+  member_traffic_quota_bytes: number | null
+  member_reset_day: number | null
 }
 
 export interface SubAccountManagement {
@@ -33,9 +37,15 @@ export interface SubAccountManagement {
 export const subAccountsApi = {
   get: () => api.get<never, SubAccountManagement>('/api/user/sub-accounts'),
 
-  create: (data: { username: string; password: string }) =>
-    api.post<never, { ok: boolean; item: SubAccountItem }>(
-      '/api/user/sub-accounts', data),
+  create: (data: {
+    username: string
+    password: string
+    valid_days?: number
+    valid_until?: string
+    traffic_quota_gb?: number
+    reset_day?: number
+  }) => api.post<never, { ok: boolean; item: SubAccountItem }>(
+    '/api/user/sub-accounts', data),
 
   remove: (id: number) =>
     api.delete<never, { ok: boolean; id: number; is_active: boolean }>(

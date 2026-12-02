@@ -368,6 +368,19 @@ class WebUser(Base):
     # database._auto_migrate（INTEGER NULL，存量全为空 = 全是主账号）。
     parent_user_id = Column(Integer, ForeignKey("web_users.id"),
                             nullable=True)
+    # 成员级设置（2026-12-02，团队页「添加新成员」弹窗对齐批）：只对
+    # 挂靠账号（家庭子账号/团队成员，parent_user_id 非空）有意义，
+    # 主账号恒为 NULL、三列全空 = 完全走现行口径（有效期随主账号
+    # 订阅/团队套餐、流量走共享池、周期随现行锚点）。语义唯一出处
+    # backend/sub_accounts.py 的 resolve_member_settings /
+    # member_expired 与 backend/traffic_quota.py 的
+    # member_cap_exhausted。老库补列见 database._auto_migrate。
+    #: 成员自身有效期上限（不得超过主账号订阅/团队套餐到期，创建时钳制）
+    member_expires_at = Column(DateTime, nullable=True)
+    #: 个人月度流量上限（字节，共享池内单人封顶；NULL = 不限）
+    member_traffic_quota_bytes = Column(BigInteger, nullable=True)
+    #: 个人每月重置日（1–28；NULL = 回落现行锚点）
+    member_reset_day = Column(Integer, nullable=True)
 
 
 def new_public_id(db, taken=None, *, max_attempts: int = PUBLIC_ID_MAX_ATTEMPTS) -> str:

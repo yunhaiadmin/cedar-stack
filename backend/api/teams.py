@@ -57,6 +57,13 @@ class PurchaseIn(PreviewIn):
 class MemberIn(BaseModel):
     username: str
     password: str
+    # 成员级设置（2026-12-02，全部可选）：有效期按天数或指定日期
+    # 二选一、流量额度 GB（0/缺省 = 不限）、每月重置日 1–28；
+    # 校验与钳制在服务层 resolve_member_settings 一处。
+    valid_days: Optional[int] = None
+    valid_until: Optional[str] = None
+    traffic_quota_gb: Optional[float] = None
+    reset_day: Optional[int] = None
 
 
 class RenameIn(BaseModel):
@@ -114,7 +121,10 @@ def _members_core(db: Session, user: models.WebUser, *, q: str,
 def _create_member_core(db: Session, user: models.WebUser,
                         payload: MemberIn) -> dict:
     member = teams_service.create_member(
-        db, user, username=payload.username, password=payload.password)
+        db, user, username=payload.username, password=payload.password,
+        valid_days=payload.valid_days, valid_until=payload.valid_until,
+        traffic_quota_gb=payload.traffic_quota_gb,
+        reset_day=payload.reset_day)
     team = teams_service.get_owned_team(db, user.id)
     row = teams_service.get_membership(db, member.id)
     return teams_service.member_payload(db, team, row)

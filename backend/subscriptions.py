@@ -175,6 +175,12 @@ def can_play(db: Session, user: models.WebUser, realm_id: Optional[int] = None) 
     from backend import sub_accounts
     from backend import teams as teams_service
 
+    # 成员自身有效期上限已过（2026-12-02）：挂靠账号（家庭子账号/
+    # 团队成员）一律拒播，优先于团队资格与主账号订阅两条来源；
+    # 判定单口 sub_accounts.member_expired。
+    if sub_accounts.is_sub_account(user) \
+            and sub_accounts.member_expired(user):
+        return False
     if teams_service.play_eligible_team(db, user.id) is not None:
         return True
     if not has_active_subscription(

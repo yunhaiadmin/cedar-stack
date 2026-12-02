@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import date, datetime, time, timedelta
 from typing import Optional
 
 from fastapi import HTTPException
@@ -81,6 +82,115 @@ class SubAccountError(Exception):
 def is_sub_account(user) -> bool:
     """该用户是不是子账号（只看对象上的 parent_user_id，不查库）。"""
     return user is not None and getattr(user, "parent_user_id", None) is not None
+
+
+# ---------------------------------------------------------------------------
+# 成员级设置（2026-12-02）：有效期上限 / 个人流量上限 / 个人重置日
+# ---------------------------------------------------------------------------
+
+#: 成员流量额度换算：与团队套餐 plan_traffic_bytes 同口径（GB = 1024³）。
+MEMBER_GB_BYTES = 1024 ** 3
+
+#: 成员有效期按天数模式的合理上限（100 年内任意值都钳到主账号到期，
+#: 这里只拦离谱输入）。
+MEMBER_VALID_DAYS_MAX = 3650
+
+
+def member_expired(user, now: Optional[datetime] = None) -> bool:
+    """成员自身有效期上限是否已过（只看 WebUser.member_expires_at 列）。
+
+    未设上限（NULL）恒 False；主账号不会被写入该列，调用方仍应先以
+    is_sub_account 把关（团队成员同为挂靠账号、同样适用）。到期后
+    登录（门户 + Emby 客户端）与播放门禁（subscriptions.can_play）
+    都拒——有效期的唯一判定实现，各消费点不许自己再比一遍时间。
+    """
+    exp = getattr(user, "member_expires_at", None)
+    if exp is None:
+        return False
+    return exp <= (now or datetime.now())
+
+
+def resolve_member_settings(*, valid_days=None, valid_until=None,
+                            traffic_quota_gb=None, reset_day=None,
+                            cap_expires_at: Optional[datetime] = None,
+                            now: Optional[datetime] = None) -> dict:
+    """把「添加成员」表单的成员级设置收敛成 WebUser 三列值。
+
+    语义（parent 2026-12-02 定版，唯一出处）：
+    - 有效期：按天数（now + days）或指定日期（当天 23:59:59 到期）
+      二选一；算出的到期**钳到 cap_expires_at**（主账号订阅到期 /
+      团队套餐到期）——成员有效期不得超过主账号；两项都不给 =
+      不设上限（NULL，随主账号现行口径）；
+    - 流量额度：共享池内的个人月度上限，GB（1024³）；0 / 不给 =
+      不限（NULL）；
+    - 重置日：1–28 的整数，不给 = 回落现行锚点（NULL）。
+    非法入参抛 ValueError（人话消息），家庭/团队两个服务层各自包成
+    自己的错误类型，不在这里抛业务异常。
+    """
+    now = now or datetime.now()
+    if valid_days is not None and valid_until is not None:
+        raise ValueError("成员有效期按天数与指定日期只能选一种")
+    expires: Optional[datetime] = None
+    if valid_days is not None:
+        if (isinstance(valid_days, bool) or not isinstance(valid_days, int)
+                or not 1 <= valid_days <= MEMBER_VALID_DAYS_MAX):
+            raise ValueError("成员有效期天数不正确")
+        expires = now + timedelta(days=valid_days)
+    elif valid_until is not None:
+        expires = _parse_valid_until(valid_until)
+        if expires is None:
+            raise ValueError("成员有效期日期不正确")
+        if expires <= now:
+            raise ValueError("成员有效期已到期，请重新选择")
+    if expires is not None and cap_expires_at is not None \
+            and expires > cap_expires_at:
+        expires = cap_expires_at
+
+    quota_bytes: Optional[int] = None
+    if traffic_quota_gb is not None:
+        if isinstance(traffic_quota_gb, bool) \
+                or not isinstance(traffic_quota_gb, (int, float)):
+            raise ValueError("流量额度不正确")
+        if traffic_quota_gb < 0:
+            raise ValueError("流量额度不能为负数")
+        if traffic_quota_gb > 0:
+            quota_bytes = int(round(traffic_quota_gb * MEMBER_GB_BYTES))
+
+    reset: Optional[int] = None
+    if reset_day is not None:
+        if (isinstance(reset_day, bool) or not isinstance(reset_day, int)
+                or not 1 <= reset_day <= 28):
+            raise ValueError("每月重置日需为 1–28 的整数")
+        reset = reset_day
+
+    return {
+        "member_expires_at": expires,
+        "member_traffic_quota_bytes": quota_bytes,
+        "member_reset_day": reset,
+    }
+
+
+def _parse_valid_until(value) -> Optional[datetime]:
+    """指定日期入参 → 当天 23:59:59 的 datetime；解析不了回 None。
+
+    接受 date / datetime / 'YYYY-MM-DD' / 完整 ISO 字符串。
+    """
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, time(23, 59, 59))
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return datetime.combine(
+                date.fromisoformat(text), time(23, 59, 59))
+        except ValueError:
+            pass
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    return None
 
 
 def _single_col(row, name):
@@ -230,7 +340,10 @@ def active_children_count(db: Session, parent_id: int) -> int:
 # ---------------------------------------------------------------------------
 
 def create_sub_account(db: Session, parent: models.WebUser,
-                       username: str, password: str) -> models.WebUser:
+                       username: str, password: str, *,
+                       valid_days=None, valid_until=None,
+                       traffic_quota_gb=None,
+                       reset_day=None) -> models.WebUser:
     """主账号创建一个子账号（校验顺序即报错优先级，见每条注释）。
 
     - 调用者是子账号 → 拒（子账号不能再建子账号）；
@@ -261,11 +374,22 @@ def create_sub_account(db: Session, parent: models.WebUser,
         raise SubAccountError("用户名已被注册", "username_taken")
     if username_conflict(db, name):
         raise SubAccountError("用户名已被占用", "username_taken")
+    # 成员级设置（有效期上限钳到主账号当前订阅到期；语义见
+    # resolve_member_settings）。订阅有效已在上方校验，这里取到期日。
+    active_sub = subscriptions.active_subscription(db, parent.id)
+    try:
+        settings = resolve_member_settings(
+            valid_days=valid_days, valid_until=valid_until,
+            traffic_quota_gb=traffic_quota_gb, reset_day=reset_day,
+            cap_expires_at=active_sub.end_date if active_sub else None)
+    except ValueError as exc:
+        raise SubAccountError(str(exc), "bad_member_settings") from exc
     user = models.WebUser(
         username=name,
         password_hash=hash_password(password),
         is_active=True,
         parent_user_id=int(parent.id),
+        **settings,
     )
     db.add(user)
     commit_with_retry(db, label="创建子账号")
@@ -351,6 +475,13 @@ def management_payload(db: Session, user: models.WebUser) -> dict:
                 "is_active": bool(c.is_active),
                 "created_at": (c.created_at.isoformat()
                                if c.created_at else None),
+                # 成员级设置（未设为 None，页面回落主账号口径展示）
+                "member_expires_at": (
+                    c.member_expires_at.isoformat()
+                    if getattr(c, "member_expires_at", None) else None),
+                "member_traffic_quota_bytes": getattr(
+                    c, "member_traffic_quota_bytes", None),
+                "member_reset_day": getattr(c, "member_reset_day", None),
             }
             for c in children
         ],

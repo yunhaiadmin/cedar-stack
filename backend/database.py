@@ -756,6 +756,12 @@ def _auto_migrate():
             # scripts/backfill_user_public_ids.py 回填）；唯一索引在
             # 下方单独补（与 alert_rules 同一口径）。
             ("public_id", "VARCHAR(16)", "NULL"),
+            # 成员级设置（2026-12-02）：成员自身有效期上限 / 个人月度
+            # 流量上限 / 个人重置日。老库补列后为 NULL = 完全走现行
+            # 口径（见 backend/models.py WebUser 三列注释）。
+            ("member_expires_at", "DATETIME", "NULL"),
+            ("member_traffic_quota_bytes", "BIGINT", "NULL"),
+            ("member_reset_day", "INTEGER", "NULL"),
         ]),
         # v2.44.0 邀请码白名单（内测码 / 渠道码）：NULL / 空串都按「不限」处理，
         # 所以存量邀请码行为升级前后完全一致（见 backend/api/invitation.py）

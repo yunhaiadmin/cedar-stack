@@ -190,6 +190,10 @@ def user_traffic_exhausted(db, user_id) -> bool:
             return False
         summary = traffic_quota.usage_summary(db, uid)
         exhausted = bool(summary.get("exhausted"))
+        # 成员个人上限（2026-12-02）：共享池未尽也可能单人已尽；
+        # 判定口径只在 traffic_quota.member_cap_exhausted 一处。
+        if not exhausted:
+            exhausted = traffic_quota.member_cap_exhausted(db, uid)
     except Exception:  # noqa: BLE001 — 判定出错一律放行（见模块 docstring）
         logger.warning(
             "流量拦截判定失败，放行 user_id=%s", uid, exc_info=True)
