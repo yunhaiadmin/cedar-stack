@@ -5,7 +5,7 @@
 验收标尺。nginx 侧已加 aetrix_timed 日志格式（docker/nginx.conf）；
 本模块是后端侧的一半：
 
-- 纯 ASGI 中间件（与 audit.py / image_obs.py 同一写法）：不包裹
+- 纯 ASGI 中间件（与 audit.py 同一写法）：不包裹
   响应体，流式播放不受影响；只在响应 start 时取状态、请求结束
   时记一笔，全程异常自吞——打点坏了不能影响业务。
 - 聚合维度：（方法、归一路径、状态码）。归一路径把 guid/纯数字/
