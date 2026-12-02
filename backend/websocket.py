@@ -231,6 +231,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from backend import go_biz
 from backend.database import get_db
 
 websocket_router = APIRouter(tags=["WebSocket"])
@@ -443,9 +444,17 @@ class BroadcastRequest(BaseModel):
 @notification_router.post("/send")
 async def send_notification_endpoint(
     request: SendNotificationRequest,
-    _: object = Depends(require_staff_user),
+    staff_user: object = Depends(require_staff_user),
+    db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """发送通知给指定用户（API）"""
+    # Go biz 灰度·通知分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, staff_user, db,
+                                     face="notify")
+    if _fwd is not None:
+        return _fwd
     await send_notification(
         notification_type=request.notification_type,
         user_id=request.user_id,
@@ -459,9 +468,17 @@ async def send_notification_endpoint(
 @notification_router.post("/broadcast")
 async def broadcast_notification_endpoint(
     request: BroadcastRequest,
-    _: object = Depends(require_staff_user),
+    staff_user: object = Depends(require_staff_user),
+    db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """广播通知到频道（API）"""
+    # Go biz 灰度·通知分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, staff_user, db,
+                                     face="notify")
+    if _fwd is not None:
+        return _fwd
     await broadcast_notification(
         notification_type=request.notification_type,
         channel=request.channel,
@@ -473,8 +490,18 @@ async def broadcast_notification_endpoint(
 
 
 @notification_router.get("/online-users")
-async def get_online_users(_: object = Depends(require_staff_user)):
+async def get_online_users(
+    staff_user: object = Depends(require_staff_user),
+    db: Session = Depends(get_db),
+    http_request: Request = None,
+):
     """获取在线用户列表（API）"""
+    # Go biz 灰度·通知分面（G8）：鉴权依赖已跑完，命中灰度 →
+    # Go 组装；未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, staff_user, db,
+                                     face="notify")
+    if _fwd is not None:
+        return _fwd
     return {
         "count": manager.get_online_count(),
         "users": manager.get_online_users(),
