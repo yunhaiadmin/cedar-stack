@@ -2796,6 +2796,17 @@ def _maybe_go_proto_reads(request, user, db):
     return _go_proto.maybe_forward_reads(request, user, db)
 
 
+def _maybe_go_proto_writes(request, user, db):
+    """Go proto 灰度·写片拦截（迁移第 5 步灰度接线 G3）：判定口径
+    同只读片（按 user_id 分桶），转发口径不同——仅未派发可回落，
+    已派发结果未知回 502 不重发，见 go_proto 头注。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_writes(request, user, db)
+
+
 @emby_router.get("/emby/Users/{user_id}/Views")
 @emby_router.get("/Users/{user_id}/Views")
 def user_views(user_id: str, user: models.WebUser = Depends(get_emby_user),
@@ -5414,6 +5425,11 @@ async def rate_item(
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
 ):
+    await request.body()             # 先把原始体读进缓存：灰度转发要用，下面的 json() 走同一份缓存
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     body = await request.json()      # 唯一必须 await 的东西，读完就离开事件循环
 
     def _rate() -> dict:
@@ -5442,7 +5458,12 @@ async def rate_item(
 @emby_router.post("/Users/{user_id}/PlayedItems/{item_id}")
 def mark_played(item_id: str, user_id: str,
                       user: models.WebUser = Depends(get_emby_user),
-                      db: Session = Depends(get_db)):
+                      db: Session = Depends(get_db),
+                      request: Request = None):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     umd = db.query(em.UserMediaData).filter(
         em.UserMediaData.user_id == user.id, em.UserMediaData.item_id == item.id
@@ -5463,7 +5484,12 @@ def mark_played(item_id: str, user_id: str,
 @emby_router.delete("/Users/{user_id}/PlayedItems/{item_id}")
 def mark_unplayed(item_id: str, user_id: str,
                         user: models.WebUser = Depends(get_emby_user),
-                        db: Session = Depends(get_db)):
+                        db: Session = Depends(get_db),
+                        request: Request = None):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     item = _require_visible_item(db, user, item_id)
     umd = db.query(em.UserMediaData).filter(
         em.UserMediaData.user_id == user.id, em.UserMediaData.item_id == item.id
@@ -9238,8 +9264,13 @@ def create_intro_marker(
     payload: dict = Body(...),
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """手动标记（仅管理员）：新建 / 更新一条 manual 片段。"""
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import media_segments as _segments_mod
 
     _require_segment_admin(user)
@@ -9259,8 +9290,13 @@ def delete_intro_marker(
     segment_id: int,
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """删除手动片段（仅管理员）；自动片段不删、用 suppress 禁用。"""
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import media_segments as _segments_mod
 
     _require_segment_admin(user)
@@ -9282,9 +9318,14 @@ def suppress_intro_marker(
     payload: dict = Body(...),
     user: models.WebUser = Depends(get_emby_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """禁用 / 恢复一条自动片段（仅管理员）：禁用后不再下发，
     且后续章节同步不会把它复活。"""
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import media_segments as _segments_mod
 
     _require_segment_admin(user)

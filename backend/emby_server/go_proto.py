@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2，2026-12-02）。
+"""Go 协议面灰度开关接线（后端迁移 Go 第 5 步灰度接线 G2＋G3，
+2026-12-02）。
 
 分工与边界（迁移定格纪律，与第 1 步 go_relay、第 2 步 go_readapi
 同一套 ops 形态）：
@@ -13,26 +14,38 @@
   转发头）按原样转交内网 Go proto 服务（aetrix-go 仓
   ``cmd/proto``，行为规格 docs/go-migration/protocol-spec.md，
   对拍全清后才接线），响应状态码/头/体原样回传。
-- Go 侧传输失败（连不上/超时）或 5xx → 返回 None，调用方落回
-  Python 现行本地组装，行为与开关关时逐字一致；错误绝不直接
-  抛给用户。4xx 是 Go 按对拍口径给出的权威错误（形状与 Python
-  逐字一致），原样透传、不回落（回落只会再算一遍同样的错）。
+- 读片（static/reads）：Go 侧传输失败（连不上/超时）或 5xx →
+  返回 None，调用方落回 Python 现行本地组装，行为与开关关时
+  逐字一致；错误绝不直接抛给用户。4xx 是 Go 按对拍口径给出的
+  权威错误（形状与 Python 逐字一致），原样透传、不回落（回落
+  只会再算一遍同样的错）。
+- 写片（writes，G3 起）：回落口径比读片严（protocol-spec §5
+  定版）——只有「未派发」可回落：连接没建起来（ConnectError/
+  ConnectTimeout）、没抢到连接池（PoolTimeout）、本地构造请求
+  失败、请求体未缓存读不到，都算请求没离开本进程，重跑 Python
+  不会重复写。请求已送出之后的一切失败（读/写超时、连接中途
+  断、Go 5xx）一律**不重发、不回落**：Go 可能已经落库，结果
+  未知 → 回 502（``{"detail":"Bad Gateway"}``，与 Go 侧错误体
+  同为 detail JSON 形状）＋ ``outcome=dispatched_unknown``
+  结构化日志待对账（收藏/置位类可由客户端重试自愈）。4xx 同
+  读片：权威透传。
 - HEAD 不做特殊处理：与 Go 侧 DV-37 口径一致——按方法原样
   转发/回落，GET 路由的 HEAD 由 Go 回 405 并作为 4xx 权威透传，
   本模块不另起 HEAD 口径。
 
-本片（G2）只接两片，其余五片（writes/session/playback/auth/
-stream）只留键与判定结构、**不挂任何拦截点**，留待 G3–G7：
+已挂拦截点的片：``static``/``reads``（G2）、``writes``（G3）；
+其余四片（session/playback/auth/stream）只留键与判定结构、
+**不挂任何拦截点**，留待 G4–G7：
 
 - ``static``（第 5 步 S1 静态面）：无用户维度，按**逻辑路径**
   分桶（与 Go 侧 ``gray.go`` 的 ``AllowsPath`` 同口径）：逻辑
   路径 = 原始路径去掉 ``/emby`` 前缀（``/emby`` 本体除外），
   桶值 ``md5("go_proto:static:{path}")`` 前 8 位 hex % 100。
   白名单不参与静态片判定（gray.go 同口径）。
-- ``reads``（第 5 步 S2 未迁只读面）：按 user_id 分桶（与
-  ``AllowsUser`` 同口径）：白名单命中直接进，否则
-  ``md5("go_proto:reads:{user_id}")`` 前 8 位 hex % 100 < 比例。
-  匿名（user=None）恒不进。
+- ``reads``（第 5 步 S2 未迁只读面）/``writes``（第 5 步 S3
+  用户数据写面）：按 user_id 分桶（与 ``AllowsUser`` 同口径）：
+  白名单命中直接进，否则 ``md5("go_proto:<slice>:{user_id}")``
+  前 8 位 hex % 100 < 比例。匿名（user=None）恒不进。
 
 开关（SystemConfig 热读，store 60 秒 TTL；无行＝全关。键名以
 Go 侧 ``internal/proto/gray.go`` 已实现口径为真源，G0 已在
@@ -49,10 +62,15 @@ Go 侧 ``internal/proto/gray.go`` 已实现口径为真源，G0 已在
   ``http://aetrix-go-proto:18083``（同 compose 网络的服务名，
   端口不对外发布）。
 
-带体请求（本片只有 POST /System/Ping）：同步 handler 里读不到
-未缓存的请求体——Starlette 已缓存 body 时原样带上；声明非空体
-又未缓存时不转发、留 Python（Ping 客户端实际不带体，此分支
-只是防丢体的护栏）。
+带体请求：同步 handler 里读不到未缓存的请求体——Starlette
+已缓存 body 时原样带上；声明非空体又未缓存时不转发、留
+Python（防丢体护栏）。写面带体端点的体缓存来源：FastAPI 的
+``Body(...)`` 参数在 handler 前已解析（体已缓存）；客户端会
+带体、本地又忽略体的端点（评分、Policy 写、按库偏好写）是
+async handler，顶部先 ``await request.body()`` 把原始体读进
+缓存再问本模块（评分后续的 ``request.json()`` 走同一份缓存；
+这几个 handler 均无阻塞 IO，本地行为不变）。路径参数型写
+端点（收藏/已看/隐藏等）客户端不带体，护栏分支只是防御。
 """
 import hashlib
 import logging
@@ -66,12 +84,12 @@ KEY_GO_PROTO_PERCENT = "go_proto_percent"
 KEY_GO_PROTO_ALLOWLIST = "go_proto_allowlist"
 KEY_GO_PROTO_BASE_URL = "go_proto_base_url"
 
-#: 全部片名（顺序即爬坡次序；本片只接 static/reads）。
+#: 全部片名（顺序即爬坡次序）。
 SLICES = ("static", "reads", "writes", "session", "playback",
           "auth", "stream")
 
-#: 本片已挂拦截点的片。
-WIRED_SLICES = ("static", "reads")
+#: 已挂拦截点的片（G2: static/reads；G3: +writes）。
+WIRED_SLICES = ("static", "reads", "writes")
 
 
 def _slice_percent_key(slice_):
@@ -80,6 +98,7 @@ def _slice_percent_key(slice_):
 
 KEY_GO_PROTO_PERCENT_STATIC = _slice_percent_key("static")
 KEY_GO_PROTO_PERCENT_READS = _slice_percent_key("reads")
+KEY_GO_PROTO_PERCENT_WRITES = _slice_percent_key("writes")
 
 GO_PROTO_PERCENT_DEFAULT = 0
 GO_PROTO_BASE_URL_DEFAULT = "http://aetrix-go-proto:18083"
@@ -94,6 +113,8 @@ DESCRIPTIONS = {
         "Go 协议面静态片比例（0–100，按路径稳定分桶，覆盖全局）"),
     KEY_GO_PROTO_PERCENT_READS: (
         "Go 协议面只读片比例（0–100，按用户稳定分桶，覆盖全局）"),
+    KEY_GO_PROTO_PERCENT_WRITES: (
+        "Go 协议面写片比例（0–100，按用户稳定分桶，覆盖全局）"),
     KEY_GO_PROTO_ALLOWLIST: (
         "Go 协议面灰度用户白名单（逗号分隔的站内用户 id，"
         "命中即走 Go；仅用户片判定用）"),
@@ -313,7 +334,8 @@ def write_config(db, *, enabled: bool, percent: int,
 # 打点（进程内计数 + 日志；与 go_relay/go_readapi 的 outcome= 口径同形）
 # ---------------------------------------------------------------------------
 
-_COUNTERS = {"hit": 0, "fallback_transport": 0, "fallback_5xx": 0}
+_COUNTERS = {"hit": 0, "fallback_transport": 0, "fallback_5xx": 0,
+             "dispatched_unknown": 0}
 _COUNTERS_LOCK = threading.Lock()
 
 
@@ -323,7 +345,7 @@ def _count(kind):
 
 
 def counters():
-    """灰度打点快照（命中/传输回退/5xx 回退）。"""
+    """灰度打点快照（命中/传输回退/5xx 回退/写面已派发结果未知）。"""
     with _COUNTERS_LOCK:
         return dict(_COUNTERS)
 
@@ -485,6 +507,121 @@ def forward_proto(request, *, base_url=None, slice_="-", client=None):
                              headers=passthrough)
 
 
+def _is_undispatched_transport(exc):
+    """写面回落判定：这个传输异常是否属于「请求未派发」。
+
+    未派发＝连接没建起来（ConnectError/ConnectTimeout）、没抢到
+    连接池（PoolTimeout）——请求根本没离开本进程，落回 Python
+    重跑不会重复写。其余传输异常（读/写超时、连接中途断、协议
+    错）都发生在请求已送出之后：Go 可能已经落库，结果未知。
+    """
+    import httpx
+
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout,
+                            httpx.PoolTimeout))
+
+
+def _unknown_outcome_response():
+    """写面已派发结果未知的回话：502＋detail JSON（与 Go 侧错误
+    体同形状），不重发、不回落，待结构化日志对账。"""
+    from starlette.responses import JSONResponse
+
+    return JSONResponse({"detail": "Bad Gateway"}, status_code=502)
+
+
+def forward_proto_writes(request, *, base_url=None, client=None):
+    """把一次写面请求转交 Go proto（writes 片专用转发）。
+
+    返回值三态（与读片 forward_proto 的二态不同，见模块头注）：
+    - StreamingResponse：2xx/3xx/4xx 原样透传（4xx 权威）；
+    - None：未派发（连接/池/本地构造失败、体不可读）→ 调用方
+      落回 Python 本地组装，不会重复写；
+    - 502 JSONResponse：已派发结果未知（派发后传输失败、Go
+      5xx）→ 不重发、不回落，调用方原样回给客户端待对账。
+    """
+    import httpx
+    from starlette.responses import StreamingResponse
+
+    ok_body, body = _forward_body(request)
+    if not ok_body:
+        # 体没读到就没派发：留 Python（与读片同口径）。
+        _count("fallback_transport")
+        logger.warning(
+            "go_proto outcome=fallback reason=unreadable_body "
+            "slice=writes path=%s", _request_target(request)[0])
+        return None
+    base = (base_url or GO_PROTO_BASE_URL_DEFAULT).rstrip("/")
+    path, query = _request_target(request)
+    url = base + path + (("?" + query) if query else "")
+    client = client or _get_client()
+    try:
+        req = client.build_request(request.method or "GET", url,
+                                   headers=_forward_headers(request),
+                                   content=body)
+    except httpx.HTTPError as exc:
+        # 本地构造失败（URL 非法等配置问题）：未派发，回落。
+        _count("fallback_transport")
+        logger.warning(
+            "go_proto outcome=fallback reason=build_request "
+            "slice=writes path=%s: %s", path, type(exc).__name__)
+        return None
+    try:
+        resp = client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        if _is_undispatched_transport(exc):
+            _count("fallback_transport")
+            logger.warning(
+                "go_proto outcome=fallback reason=transport "
+                "slice=writes path=%s: %s",
+                path, type(exc).__name__)
+            return None
+        # 已派发、结果未知：不重发不回落，回 502 待对账。
+        _count("dispatched_unknown")
+        logger.warning(
+            "go_proto outcome=dispatched_unknown reason=transport "
+            "slice=writes path=%s: %s", path, type(exc).__name__)
+        return _unknown_outcome_response()
+    if resp.status_code >= 500:
+        # 响应已到达＝请求已被 Go 处理（或至少受理），写可能已
+        # 落库：不回落重跑，回 502 待对账（读片此处是回落）。
+        _count("dispatched_unknown")
+        logger.warning(
+            "go_proto outcome=dispatched_unknown reason=upstream_5xx "
+            "slice=writes path=%s status=%s",
+            path, resp.status_code)
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001 — 关响应失败不外抛
+            pass
+        return _unknown_outcome_response()
+    passthrough = {}
+    for name in _PASSTHROUGH_HEADERS:
+        value = resp.headers.get(name)
+        if value:
+            passthrough[name] = value
+
+    def _body():
+        try:
+            yield from resp.iter_bytes(256 * 1024)
+        except httpx.TransportError as exc:
+            # 响应头已发出：只结束本流（与读片同口径）。
+            logger.warning(
+                "go_proto outcome=stream_aborted slice=writes "
+                "path=%s: %s", path, type(exc).__name__)
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001 — 关响应失败不外抛
+                pass
+
+    _count("hit")
+    logger.info(
+        "go_proto outcome=hit slice=writes status=%s path=%s",
+        resp.status_code, path)
+    return StreamingResponse(_body(), status_code=resp.status_code,
+                             headers=passthrough)
+
+
 # ---------------------------------------------------------------------------
 # 拦截点一站式入口（handler 顶部、鉴权依赖之后调用）
 # ---------------------------------------------------------------------------
@@ -529,3 +666,25 @@ def maybe_forward_reads(request, user, db):
     if not ok:
         return None
     return forward_proto(request, base_url=base, slice_="reads")
+
+
+def maybe_forward_writes(request, user, db):
+    """writes 片拦截入口：命中灰度 → 返回 Go 的响应（或已派发
+    结果未知时的 502）；未命中/未派发回落 → 返回 None，调用方
+    走本地现行组装（与开关关时逐字一致）。
+
+    判定与 reads 同构（按 user_id 分桶、白名单优先）；转发走
+    写面专用口径（forward_proto_writes）：已派发不回落。
+    user 为 None（匿名）恒不转发。db 为 None（无 db 参数的
+    handler）时自开短会话只读配置，与 static 片同法。
+    """
+    if request is None or user is None:
+        return None
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        return None
+    with _config_session(db) as session:
+        ok, base = go_proto_route(session, "writes", user_id=user_id)
+    if not ok:
+        return None
+    return forward_proto_writes(request, base_url=base)
