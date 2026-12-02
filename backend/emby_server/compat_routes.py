@@ -89,6 +89,17 @@ def _maybe_go_proto_reads(request, user, db=None):
     return _go_proto.maybe_forward_reads(request, user, db)
 
 
+def _maybe_go_proto_writes(request, user, db=None):
+    """Go proto 灰度·写片拦截（迁移第 5 步灰度接线 G3）：判定口径
+    同只读片（按 user_id 分桶），转发口径不同——仅未派发可回落，
+    已派发结果未知回 502 不重发，见 go_proto 头注。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_writes(request, user, db)
+
+
 # ==================== 进度上报的写库节流（v2.14.0）====================
 # 客户端每 10s 上报一次进度（暂停、卡顿的客户端也会照报），多路并发播放时每次都 commit
 # 会让 SQLite 写锁排队。策略：拖动（位置跳变）与暂停切换必须立刻落库，其余上报在
@@ -594,12 +605,24 @@ def livetv_channels(request: Request = None):
 @emby_router.get("/emby/DisplayPreferences/users")
 @emby_router.get("/DisplayPreferences/users")
 def display_prefs(request: Request, user: models.WebUser = Depends(get_emby_user)):
+    # Go proto 灰度·写片（G3）：偏好 GET 与 POST 同片（避免读写拆分，
+    # protocol-spec S3 口径）——命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user)
+    if _fwd is not None:
+        return _fwd
     return {"Id": "users", "CustomPrefs": {}}
 
 
 @emby_router.post("/emby/DisplayPreferences/users")
 @emby_router.post("/DisplayPreferences/users")
-def save_display_prefs(request: Request, user: models.WebUser = Depends(get_emby_user)):
+async def save_display_prefs(request: Request, user: models.WebUser = Depends(get_emby_user)):
+    # Go proto 灰度·写片（G3）：客户端会带偏好 JSON 体——先读进缓存
+    # 供转发（本 handler 无阻塞 IO，async 化不改变本地行为），命中
+    # → Go 组装，未命中/未派发回落 → 本地组装
+    await request.body()
+    _fwd = _maybe_go_proto_writes(request, user)
+    if _fwd is not None:
+        return _fwd
     return {"success": True}
 
 
@@ -609,13 +632,28 @@ def save_display_prefs(request: Request, user: models.WebUser = Depends(get_emby
 # 按库偏好，读写都回标准空结构（与 /users 同口径）。
 @emby_router.get("/emby/DisplayPreferences/{pref_id}")
 @emby_router.get("/DisplayPreferences/{pref_id}")
-def display_prefs_folder(pref_id: str, user: models.WebUser = Depends(get_emby_user)):
+def display_prefs_folder(pref_id: str, user: models.WebUser = Depends(get_emby_user),
+                         request: Request = None):
+    # Go proto 灰度·写片（G3，GET 与 POST 同片）：命中 → Go 组装，
+    # 未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user)
+    if _fwd is not None:
+        return _fwd
     return {"Id": pref_id, "CustomPrefs": {}}
 
 
 @emby_router.post("/emby/DisplayPreferences/{pref_id}")
 @emby_router.post("/DisplayPreferences/{pref_id}")
-def save_display_prefs_folder(pref_id: str, user: models.WebUser = Depends(get_emby_user)):
+async def save_display_prefs_folder(pref_id: str, user: models.WebUser = Depends(get_emby_user),
+                                    request: Request = None):
+    # Go proto 灰度·写片（G3）：先把客户端的偏好 JSON 体读进缓存供
+    # 转发（无阻塞 IO，async 化不改变本地行为），命中 → Go 组装，
+    # 未命中/未派发回落 → 本地组装
+    if request is not None:
+        await request.body()
+    _fwd = _maybe_go_proto_writes(request, user)
+    if _fwd is not None:
+        return _fwd
     return {"Id": pref_id, "CustomPrefs": {}}
 
 
@@ -708,7 +746,17 @@ def get_user_policy(user_id: str, user: models.WebUser = Depends(get_emby_user),
 
 @emby_router.post("/emby/Users/{user_id}/Policy")
 @emby_router.post("/Users/{user_id}/Policy")
-def set_user_policy(user_id: str, user: models.WebUser = Depends(get_emby_user)):
+async def set_user_policy(user_id: str, user: models.WebUser = Depends(get_emby_user),
+                          request: Request = None):
+    # Go proto 灰度·写片（G3；GET 属 G2 已接，本函数只管 POST）：
+    # 客户端会带策略 JSON 体——先读进缓存供转发（本地口径仍是忽略
+    # 体；本 handler 无阻塞 IO，async 化不改变本地行为），命中 →
+    # Go 组装，未命中/未派发回落 → 本地组装
+    if request is not None:
+        await request.body()
+    _fwd = _maybe_go_proto_writes(request, user)
+    if _fwd is not None:
+        return _fwd
     # 用户策略由门户统一管理：忽略客户端写入，返回当前真实策略，避免客户端状态错乱
     return _policy_dto(user)
 
@@ -740,7 +788,12 @@ def _set_favorite(db: Session, user: models.WebUser, item_id: str, value: bool) 
 @emby_router.post("/Users/{user_id}/FavoriteItems/{item_id}")
 def add_favorite(item_id: str, user_id: str,
                  user: models.WebUser = Depends(get_emby_user),
-                 db: Session = Depends(get_db)):
+                 db: Session = Depends(get_db),
+                 request: Request = None):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _set_favorite(db, user, item_id, True)
 
 
@@ -748,7 +801,12 @@ def add_favorite(item_id: str, user_id: str,
 @emby_router.delete("/Users/{user_id}/FavoriteItems/{item_id}")
 def remove_favorite(item_id: str, user_id: str,
                     user: models.WebUser = Depends(get_emby_user),
-                    db: Session = Depends(get_db)):
+                    db: Session = Depends(get_db),
+                    request: Request = None):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _set_favorite(db, user, item_id, False)
 
 
@@ -790,7 +848,12 @@ def _set_hide_from_resume(db: Session, user: models.WebUser, item_id: str) -> di
 @emby_router.post("/Users/{user_id}/Items/{item_id}/HideFromResume")
 def hide_from_resume(item_id: str, user_id: str,
                      user: models.WebUser = Depends(get_emby_user),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db),
+                     request: Request = None):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     return _set_hide_from_resume(db, user, item_id)
 
 
@@ -1235,6 +1298,10 @@ def activity_log(user: models.WebUser = Depends(get_emby_user),
 @emby_router.post("/Videos/ActiveEncodings/Delete")
 def delete_active_encodings(request: Request,
                             user: models.WebUser = Depends(get_emby_user)):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user)
+    if _fwd is not None:
+        return _fwd
     logger.info("释放转码会话（空壳，转码已删除） user=%s", user.id)
     return Response(status_code=204)
 
@@ -1244,6 +1311,12 @@ def delete_active_encodings(request: Request,
 def library_refresh(request: Request,
                     user: models.WebUser = Depends(get_emby_user),
                     db: Session = Depends(get_db)):
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    # （staff/写角色检查 Go 侧同口径已对拍，本处拦截在本地检查之前与
+    # 其余接线点同位：鉴权依赖之后、handler 顶部）
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     if not user.is_staff:
         raise HTTPException(status_code=403, detail="需要管理员权限")
     # 触发全库重扫是写操作：只读角色不能通过 Emby 接口绕道（v2.26.0）

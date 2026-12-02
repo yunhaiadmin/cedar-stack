@@ -61,6 +61,17 @@ def _maybe_go_proto_reads(request, user, db=None):
     return _go_proto.maybe_forward_reads(request, user, db)
 
 
+def _maybe_go_proto_writes(request, user, db=None):
+    """Go proto 灰度·写片拦截（迁移第 5 步灰度接线 G3）：判定口径
+    同只读片（按 user_id 分桶），转发口径不同——仅未派发可回落，
+    已派发结果未知回 502 不重发，见 go_proto 头注。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_writes(request, user, db)
+
+
 def _remember_local_image(db: Session, item: em.MediaItem, kind: str, path: str) -> None:
     """把本地化后的图片路径记到条目上（下一次取图直接命中本地）
 
@@ -804,6 +815,10 @@ def item_episode_group_select(
     db: Session = Depends(get_db),
 ):
     """设置用户为某剧选择的剧集组（空串 = 恢复默认播出顺序）。"""
+    # Go proto 灰度·写片（G3）：命中 → Go 组装，未命中/未派发回落 → 本地组装
+    _fwd = _maybe_go_proto_writes(request, user, db)
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import episode_groups as _eg
 
     # 标记 / 剧集组选择是全站共享数据：只有可写角色的管理员能改（只读审计角色同样拦）
