@@ -2182,6 +2182,12 @@ def authenticate_by_name(
     credentials: dict = Body(...),
     db: Session = Depends(get_db),
 ):
+    # Go proto 灰度·auth 片（G7）：命中 → Go 签发（不回落，防双签），
+    # 未命中 → 本地签发。挂点在 handler 顶部：本端点无鉴权依赖，
+    # 限流/失败锁定/查名/签发整链 Go 侧 S6 已逐项同序复刻。
+    _fwd = _maybe_go_proto_auth(request, db)
+    if _fwd is not None:
+        return _fwd
     username = (credentials.get("Username") or "").strip()
     password = credentials.get("Pw") or credentials.get("password") or ""
 
@@ -2817,6 +2823,19 @@ def _maybe_go_proto_playback(request, user, db):
     from backend.emby_server import go_proto as _go_proto
 
     return _go_proto.maybe_forward_playback(request, user, db)
+
+
+def _maybe_go_proto_auth(request, db, user=None):
+    """Go proto 灰度·鉴权片拦截（迁移第 5 步灰度接线 G7）：判定
+    两段式（全量段/白名单段，不设比例分桶），转发不回落（命
+    中后传输失败/5xx 回 502，防 Python 重跑签发双签），见
+    go_proto 头注鉴权片条目。user 给定时（Logout 挂点）按其
+    id 判定；不给（登录挂点）按 body 的 Username 查名判定。"""
+    if request is None:
+        return None
+    from backend.emby_server import go_proto as _go_proto
+
+    return _go_proto.maybe_forward_auth(request, db, user=user)
 
 
 @emby_router.get("/emby/Users/{user_id}/Views")
