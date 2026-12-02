@@ -3056,12 +3056,13 @@ def get_items(
     db: Session = Depends(get_db),
 ):
     # Go readapi 灰度（迁移第 2 步后半段·下）：命中且 Go 健康 →
-    # Go 组装响应；热搜计数与 first_play 预热只依赖请求参数、与
-    # 本地路径同一份代码，转发成功后在 Python 侧同款补做（见
-    # go_readapi 模块头注副作用清单第 2/3 项）。
+    # Go 组装响应；first_play 预热只依赖请求参数，转发成功后在
+    # Python 侧同款补做（见 go_readapi 模块头注副作用清单第 3
+    # 项）。热搜计数已由 Go readapi 侧在 Items 路径落账（迁移
+    # MB-14，aetrix-go PR #76），转发路不许再补记，否则同一笔
+    # 搜索双计；本地路径仍由下方 _count_search_term 记账。
     _fwd = _maybe_go_readapi(request, user, db, "items")
     if _fwd is not None:
-        _count_search_term(request, db)
         _spawn_items_first_play(request, user)
         return _fwd
     result = _query_items(request, user, db, _base_url(request))
