@@ -55,6 +55,12 @@ SCHEMAS: dict[str, dict[str, tuple]] = {
     "go_relay": config_schema.GO_RELAY_CONFIG_SCHEMA,
     # Go 只读接口灰度（迁移第 2 步后半段·下，2026-11-29）：总开关/比例/白名单/端点门/内网地址
     "go_readapi": config_schema.GO_READAPI_CONFIG_SCHEMA,
+    # Go 协议面灰度（迁移第 5 步灰度接线，2026-12-02）：总开关/比例/分片比例/白名单/内网地址
+    "go_proto": config_schema.GO_PROTO_CONFIG_SCHEMA,
+    # Go 业务核心灰度（迁移第 6 步灰度接线，2026-12-02）：总开关/比例/白名单/分面启用/内网地址
+    "go_biz": config_schema.GO_BIZ_CONFIG_SCHEMA,
+    # Go 账本写面灰度（迁移第 6 步 S7 灰度接线，2026-12-02）：总开关/白名单/影子开关（不设比例）
+    "go_ledger": config_schema.GO_LEDGER_CONFIG_SCHEMA,
     # 列表去重缓存（2026-10-18）：开关 + TTL + 条目上限
     "items_cache": config_schema.ITEMS_CACHE_CONFIG_SCHEMA,
     # 转存调度（2026-10-30）：跨 provider 开关 + 三个并发上限

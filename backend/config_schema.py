@@ -371,6 +371,58 @@ GO_READAPI_CONFIG_SCHEMA: dict[str, tuple] = {
     "go_readapi_base_url": ("raw",),
 }
 
+# Go 协议面灰度（后端迁移 Go 第 5 步灰度接线，2026-12-02）：Emby
+# 协议面切流开关。读取唯一实现 emby_server.go_proto（后续片落地，
+# 热读、默认全关：无行＝关，总开关是迁移的一键回滚点）。键名与
+# 分片口径以 Go 侧 internal/proto/gray.go 已实现为准：片级只有
+# percent 覆盖、无片级 enabled，白名单是单个 allowlist。纯
+# SystemConfig 键，不进 env.example（#1527 先例）。
+GO_PROTO_CONFIG_SCHEMA: dict[str, tuple] = {
+    "go_proto_enabled": ("bool",),
+    "go_proto_percent": ("int", 0, 100),
+    "go_proto_percent_static": ("int", 0, 100),
+    "go_proto_percent_reads": ("int", 0, 100),
+    "go_proto_percent_writes": ("int", 0, 100),
+    "go_proto_percent_session": ("int", 0, 100),
+    "go_proto_percent_playback": ("int", 0, 100),
+    "go_proto_percent_auth": ("int", 0, 100),
+    "go_proto_percent_stream": ("int", 0, 100),
+    "go_proto_allowlist": ("raw",),
+    "go_proto_base_url": ("raw",),
+}
+
+# Go 业务核心灰度（后端迁移 Go 第 6 步灰度接线，2026-12-02）：业务
+# 面切流开关。读取唯一实现 go_biz（后续片落地，热读、默认全关：
+# 无行＝关，总开关是迁移的一键回滚点）。分面启用键与 percent
+# 叠加：面未启用→全走 Python；启用后按 percent＋白名单分桶
+# （business-spec §5）。纯 SystemConfig 键，不进 env.example
+# （#1527 先例）。
+GO_BIZ_CONFIG_SCHEMA: dict[str, tuple] = {
+    "go_biz_enabled": ("bool",),
+    "go_biz_percent": ("int", 0, 100),
+    "go_biz_allowlist_users": ("raw",),
+    "go_biz_allowlist_paths": ("raw",),
+    "go_biz_base_url": ("raw",),
+    "go_biz_plugins_enabled": ("bool",),
+    "go_biz_account_enabled": ("bool",),
+    "go_biz_seek_enabled": ("bool",),
+    "go_biz_notify_enabled": ("bool",),
+    "go_biz_admin_enabled": ("bool",),
+    "go_biz_econ_enabled": ("bool",),
+}
+
+# Go 账本写面灰度（后端迁移 Go 第 6 步 S7 灰度接线，2026-12-02）：
+# 动钱写面切流开关，不设 percent——账目写路径不许同一用户双边
+# 混写，切换粒度＝用户整面（business-spec §5）。读取唯一实现
+# go_biz 账本判定（后续片落地）；影子开关 go_ledger_shadow 已由
+# Go 侧 internal/biz 的 ShadowEnabled 直读。默认全关：无行＝关。
+# 纯 SystemConfig 键，不进 env.example（#1527 先例）。
+GO_LEDGER_CONFIG_SCHEMA: dict[str, tuple] = {
+    "go_ledger_enabled": ("bool",),
+    "go_ledger_allowlist_users": ("raw",),
+    "go_ledger_shadow": ("bool",),
+}
+
 # 列表去重缓存（2026-10-18）：Emby 列表接口 dropped 集合的服务端缓存。
 # enabled 默认开（纯性能优化、零行为变化）；ttl=0 或关 = 旧路径。
 ITEMS_CACHE_CONFIG_SCHEMA: dict[str, tuple] = {
