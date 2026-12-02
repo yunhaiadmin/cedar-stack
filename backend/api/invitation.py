@@ -17,7 +17,7 @@ import secrets
 import string
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -27,6 +27,7 @@ from backend import models
 from backend.integrations.store import switch_env_value as _switch_env_value
 from backend.database import get_db
 from backend.api.user import get_current_user
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -342,8 +343,14 @@ def _my_code_payload(db: Session, current_user: models.WebUser) -> dict:
 def my_code(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我的邀请码（没有则自动生成）+ 邀请统计 + 返利汇总 + 福利资格"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return _my_code_payload(db, current_user)
 
 
@@ -372,6 +379,7 @@ def my_invitation_records(
     limit: int = 50,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我邀请的用户列表：脱敏名 + 注册时间 + 是否已付费 + 每人累计返利。
 
@@ -379,6 +387,11 @@ def my_invitation_records(
     （invite_rebate_accruals，元，pending+credited 合计）；旧积分返利
     台账已随货币下线全清，不再混进这个数字。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend import invite_rebate
     from backend.agents import money
 
@@ -417,8 +430,14 @@ def my_rebates(
     limit: int = 50,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我的返利明细（计提台账逐笔）：谁付的费、付了多少、返多少、到账没。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend import invite_rebate
 
     rows = (
@@ -465,8 +484,14 @@ def my_trial_codes(
     limit: int = 50,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我生成的福利试用码列表 + 最新福利资格（福利邀请页签数据源）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend import invite_trial
 
     return {

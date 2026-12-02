@@ -8,7 +8,7 @@ import logging
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +20,7 @@ from backend.api.admin_core import _audit, get_current_admin
 from backend.api.pagination import pagination_params
 from backend.database import get_db
 from backend.usernames import find_users_by_username_ci
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,13 @@ def _parse_rate(raw) -> Decimal:
 def list_levels(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     rows = db.query(models.AgentLevel).order_by(
         models.AgentLevel.sort_order, models.AgentLevel.id).all()
     return {"levels": [level_dto(db, r) for r in rows]}
@@ -204,7 +211,13 @@ def list_agents(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.Agent).order_by(models.Agent.id.desc())
     total = query.count()
@@ -381,7 +394,13 @@ def agent_ledger(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     _get_agent_or_404(db, agent_id)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentBalanceLog).filter(
@@ -399,7 +418,13 @@ def agent_purchases(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     _get_agent_or_404(db, agent_id)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentPurchase).filter(
@@ -417,7 +442,13 @@ def agent_sales(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     _get_agent_or_404(db, agent_id)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentSale).filter(
@@ -436,7 +467,13 @@ def all_sales(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentSale).order_by(models.AgentSale.id.desc())
     total = query.count()
@@ -448,8 +485,14 @@ def all_sales(
 def overview(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """全局统计：代理数 / 进货 / 销售 / 余额池（管理端统计页）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent_count = db.query(func.count(models.Agent.id)).filter(
         models.Agent.is_active.is_(True)).scalar() or 0
     purchase = db.query(

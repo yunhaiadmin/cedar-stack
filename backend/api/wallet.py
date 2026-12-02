@@ -38,6 +38,7 @@ from backend.api.user import get_current_user
 from backend.database import get_db
 from backend.db_retry import commit_with_retry
 from backend.ratelimit import check_rate_limit
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,12 @@ def _topup_info(db: Session) -> dict:
 
 @wallet_router.get("/wallet")
 def get_wallet(current_user: models.WebUser = Depends(get_current_user),
-               db: Session = Depends(get_db)):
+               db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     balance = wallet_service.get_balance(db, current_user.id)
     rows, total = wallet_service.ledger_query(
         db, user_id=current_user.id, page=1, page_size=10)
@@ -105,7 +111,12 @@ def get_wallet(current_user: models.WebUser = Depends(get_current_user),
 @wallet_router.get("/wallet/ledger")
 def get_wallet_ledger(kind: str = "", page: int = 1, page_size: int = 20,
                       current_user: models.WebUser = Depends(get_current_user),
-                      db: Session = Depends(get_db)):
+                      db: Session = Depends(get_db), request: Request = None):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     rows, total = wallet_service.ledger_query(
         db, user_id=current_user.id, kind=kind or None,
         page=page, page_size=page_size)
@@ -755,7 +766,7 @@ def create_topup_order(req: WalletTopupCreateRequest,
 @wallet_router.get("/wallet/topup/orders/{order_no}")
 def get_topup_order(order_no: str,
                     current_user: models.WebUser = Depends(get_current_user),
-                    db: Session = Depends(get_db)):
+                    db: Session = Depends(get_db), request: Request = None):
     """查询本人充值单状态（充值等待屏轮询到账用，只读）。
 
     只许查本人订单：按 order_no + user_id 双条件查，订单不存在
@@ -764,6 +775,11 @@ def get_topup_order(order_no: str,
     status 原样透出订单状态机口径（pending / paid / failed /
     expired），paid_at 为回调入账时间（未支付为 None）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     order = (
         db.query(models.WalletTopupOrder).filter(
             models.WalletTopupOrder.order_no == order_no,

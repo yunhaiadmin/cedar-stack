@@ -31,6 +31,7 @@ from backend.api.pagination import pagination_params
 from backend.database import get_db
 from backend.emby_server import models as em
 from backend.emby_server import series_follow as sf
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +67,17 @@ def list_series_follows(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """全站追剧订阅列表：按订阅时间倒序，支持状态/用户/关键词过滤。
 
     关键词同时匹配用户名与剧名（任一命中即入列）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     if status is not None and status not in _STATUSES:
         raise HTTPException(
             status_code=400, detail="status 只支持 active / cancelled")

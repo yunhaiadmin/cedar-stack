@@ -12,7 +12,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from backend import teams as teams_service
 from backend import wallet as wallet_service
 from backend.api.user import get_current_user
 from backend.database import get_db
+from backend import go_biz
 
 teams_router = APIRouter(prefix="/api/user/teams", tags=["团队"])
 
@@ -158,8 +159,14 @@ def _guarded(core, db: Session, *args, **kwargs):
 async def get_team_detail(
     user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """团队详情＋创建配置（无团队时 team=null，前端渲染介绍卡空态）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return await run_in_threadpool(_detail_core, db, user)
 
 
@@ -171,8 +178,14 @@ async def get_team_members(
     page_size: int = Query(20, ge=1, le=100),
     user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """成员列表：按名称搜索、状态筛选（all/active/disabled）、分页。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     try:
         return await run_in_threadpool(
             _guarded, _members_core, db, user, q=q, status=status,
@@ -186,8 +199,14 @@ async def post_team_preview(
     payload: PreviewIn,
     user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """结算预览：套餐费/旧套餐抵扣/总计/子账户数（不落库）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     try:
         return await run_in_threadpool(
             _guarded, _preview_core, db, user, payload)

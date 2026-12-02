@@ -45,6 +45,7 @@ from backend.notifications import (
 from backend.security import hash_password
 from backend.db_retry import commit_with_retry
 from backend.api.pagination import pagination_params
+from backend import go_biz
 from backend.api.admin_core import (
     _audit,
     _generate_code,
@@ -206,8 +207,14 @@ async def extend_subscription(
     request: SubscriptionExtendRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """延长订阅有效期 - 联动：通知用户（同步写库整段下放线程池，通知仍 await）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     admin_id = current_admin.id
 
     def _extend() -> dict:
@@ -597,8 +604,14 @@ def _rclone_conf_path() -> str:
 def gdrive_sa_status(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Google Drive Service Account 状态：数量、当前轮换位置、磁盘压力"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from pathlib import Path
     import json
     import shutil
@@ -652,8 +665,14 @@ def gdrive_sa_status(
 def gdrive_sa_rotate(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """手动触发 SA 轮换（切换账号；步长 1..n 随机，反风控）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from pathlib import Path
     from backend.emby_server import playback_tune
 
@@ -1678,6 +1697,7 @@ def get_admin_logs(
 def get_quota_dashboard(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """额度驾驶舱（只读）：SA 池数量 + 用户盘剩余 + 转存队列。
 
@@ -1686,6 +1706,11 @@ def get_quota_dashboard(
     不触发转存、不列用户盘文件。用户盘配额走 #1368 的
     about_storage 路径，单行失败只降级该行。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import quota_dashboard
 
     if not quota_dashboard.quota_dashboard_enabled():
@@ -1697,8 +1722,14 @@ def get_quota_dashboard(
 def get_stats_overview(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """系统概览统计"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
     from backend.emby_server import soft_delete
 
@@ -1755,6 +1786,7 @@ def get_stats_overview(
 def get_playback_stats(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """实时播放统计（借鉴 twilight-kotomi 的低 IO 统计）：
 
@@ -1764,6 +1796,11 @@ def get_playback_stats(
     - 正在看（now_playing）：ended_at 为空的会话，与 overview 的
       active_sessions 同口径，按最近上报倒序最多 10 条
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     # r35："今日"按上海自然日语义；start_time 是 UTC-naive 入库，起点换算成 UTC 帧
@@ -1939,9 +1976,15 @@ def economy_list_plans(
     only_active: bool = False,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """订阅套餐 —— 默认含停用；``only_active=true`` 时只返回启用的套餐；
     默认只列当前服，``realm_id=0`` 列全部服"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     scope_id = None if realm_id == 0 else (realm_id or realms.active_realm_id(db))
     query = realms.scope(db.query(models.SubscriptionPlan), models.SubscriptionPlan.realm_id, scope_id)
     if only_active:
@@ -1971,7 +2014,13 @@ def economy_create_plan(
     request: PlanUpsertRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     realm_id = request.realm_id or realms.active_realm_id(db)
     if not realms.get_realm(db, realm_id):
         raise HTTPException(status_code=400, detail=f"服不存在: #{realm_id}")
@@ -2011,7 +2060,13 @@ def economy_update_plan(
     request: PlanUpsertRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     plan = db.query(models.SubscriptionPlan).filter(
         models.SubscriptionPlan.id == plan_id
     ).first()
@@ -2060,7 +2115,13 @@ def economy_delete_plan(
     plan_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     plan = db.query(models.SubscriptionPlan).filter(
         models.SubscriptionPlan.id == plan_id
     ).first()
@@ -2102,8 +2163,14 @@ def economy_list_orders(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """订阅订单列表"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     # F-P1-3：分页参数统一钳制（limit∈[1,200]，offset≥0）
     limit, offset = pagination_params(limit, offset)
     # F-P1-2：两分支各取 offset+limit 条再归并排序。

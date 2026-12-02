@@ -40,6 +40,7 @@ from backend.database import get_db
 from backend.api.user import get_current_user
 from backend.ratelimit import check_rate_limit
 from backend.notifications import AdminEvent, notify_admin_event_quiet
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -307,8 +308,14 @@ def _exchange_discount_amount(list_price: Decimal, pct: int) -> tuple[Decimal, D
 def my_discount_credit(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我未使用的兑换码折扣权益（最优一张），前端在订阅购买区展示"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     credit = _best_discount_credit(db, current_user.id)
     if credit is None:
         return {"has_credit": False}
@@ -450,6 +457,7 @@ def coupon_quote(
     req: CouponQuoteRequest,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """优惠码试算（下单前预览）
 
@@ -459,6 +467,11 @@ def coupon_quote(
     否则有未用权益的用户看到的预览价会高于实付价。
     返回里带 member_discount_pct/amount，前端可算出最终实付。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     allowed, _ = check_rate_limit(f"coupon-quote:{current_user.id}", 30, 60)
     if not allowed:
         raise HTTPException(status_code=429, detail="操作过于频繁，请稍后再试")
@@ -923,12 +936,18 @@ def my_orders(
     limit: int = 30,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我的订单列表（订阅订单；充值订单已随积分全清）
 
     带优惠快照：原价 / 优惠金额 / 实付 / 用的哪个码。用户端要能自己对账
     （“我明明用了券，为什么订单显示全价”）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     orders: list[dict] = []
 
     if kind in (None, "subscription"):

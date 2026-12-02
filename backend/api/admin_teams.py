@@ -20,6 +20,7 @@ from backend.config_schema import ConfigValueError
 from backend.api.admin_core import _audit, admin_router, get_current_admin
 from backend.api.pagination import pagination_params
 from backend.database import get_db
+from backend import go_biz
 
 
 def _team_or_404(db: Session, team_id: int) -> models.Team:
@@ -33,8 +34,14 @@ def _team_or_404(db: Session, team_id: int) -> models.Team:
 def get_team_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """团队配置现值（默认值已合并，锚点表为解析后的数组）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return {"config": teams_service.config_payload(db)}
 
 
@@ -99,8 +106,14 @@ def list_teams(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """团队列表：状态筛选＋按团队名/团长名搜索，分页。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.Team)
     if status:
@@ -124,8 +137,14 @@ def get_team_detail_admin(
     team_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """团队详情：基本面＋成员（含团长行）＋购买订单。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     team = _team_or_404(db, team_id)
     member_rows = (db.query(models.TeamMember)
                    .filter(models.TeamMember.team_id == team.id)

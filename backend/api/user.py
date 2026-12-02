@@ -21,6 +21,7 @@ from backend.db_retry import commit_with_retry
 from backend.notifications import get_notification_service, AdminEvent
 from backend.ratelimit import check_rate_limit
 from backend.security import resolve_jwt_user_id
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -1527,7 +1528,8 @@ def get_my_media_seeks(
 @user_router.get("/subscriptions")
 def get_my_subscriptions(
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """获取我的订阅列表 - 与后台订阅管理联动
 
@@ -1537,6 +1539,11 @@ def get_my_subscriptions(
     解析），每行带 shared_from_family=True 标明来源；取消/自动
     续费端点仍按本人 id 过滤，子账号操作不到主账号的订阅行。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     is_sub = sub_accounts.is_sub_account(current_user)
     owner_id = sub_accounts.effective_user_id(db, current_user)
     subscriptions = db.query(models.UserSubscription).filter(
@@ -1579,7 +1586,8 @@ def get_my_subscriptions(
 @user_router.get("/subscriptions/records")
 def get_my_subscription_records(
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我的订阅记录：购买订单 + 无订单的订阅发放（兑换码/管理员授予等）合并时间线。
 
@@ -1588,6 +1596,11 @@ def get_my_subscription_records(
     套餐现名；金额只有订单行有，发放行回 None，前端显示「—」。
     已被订单履约的订阅行不重复出现（订单行已覆盖它）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     records: list[dict] = []
 
     orders = db.query(models.SubscriptionOrder).filter(
@@ -1655,9 +1668,15 @@ def get_my_subscription_records(
 def cancel_my_subscription(
     subscription_id: int,
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """取消/终止我的订阅（立即失效）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     sub = db.query(models.UserSubscription).filter(
         models.UserSubscription.id == subscription_id,
         models.UserSubscription.user_id == current_user.id,
@@ -1681,7 +1700,8 @@ def set_my_subscription_auto_renew(
     subscription_id: int,
     req: AutoRenewRequest,
     current_user: models.WebUser = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """余额自动续费开关（2026-11-14 订阅重做，友站语义）。
 
@@ -1689,6 +1709,11 @@ def set_my_subscription_auto_renew(
     钱包余额扣款续期；余额不足不扣、留记录与站内信。默认关、随时
     可关；只能操作自己的、未取消的订阅。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     sub = db.query(models.UserSubscription).filter(
         models.UserSubscription.id == subscription_id,
         models.UserSubscription.user_id == current_user.id,
@@ -1754,6 +1779,7 @@ async def preview_membership_code(
     req: RedeemCodeRequest,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """预检卡码：不核销，仅告知类型与天数
 
@@ -1766,6 +1792,11 @@ async def preview_membership_code(
     返回业务文案，不许被 429 盖掉（用户拿一张用掉的码反复试，看到的
     应该是「该卡码已被使用」，而不是「操作过于频繁」）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     allowed, _ = check_rate_limit(f"code_preview:{current_user.id}", 60, 60)
     result = codes.preview_code(db, req.code, current_user.username)
     if result.get("error_code") in codes.CLEARLY_INVALID_CODE_ERRORS:

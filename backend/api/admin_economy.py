@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import json
 from typing import List, Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
@@ -30,6 +30,7 @@ from backend.api.admin_core import (
 )
 from backend.database import get_db
 from backend.notifications import notify_admin_event_quiet
+from backend import go_biz
 
 
 # ---------- 邀请与返利管理 ----------
@@ -40,12 +41,18 @@ def economy_list_invitations(
     inviter_id: int | None = None,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """邀请记录列表（谁邀请了谁、奖励多少）。
 
     ``inviter_id`` 可选过滤：推广者汇总下钻看某个邀请人的明细用；
     不传与既有行为一致。``total`` 为过滤后的记录总数（不受 limit 截断）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     q = db.query(models.InvitationRecord)
     if inviter_id is not None:
         q = q.filter(models.InvitationRecord.inviter_id == inviter_id)
@@ -153,8 +160,14 @@ class EconomySettingsRequest(BaseModel):
 def economy_get_settings(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     # 缺行时这几个开关回代码缺省（开）。其余键仍回空串，由各读取方自己兜底。
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     missing_on = {
         "stream_accel_enabled": "true",
         # 钱包批 1：这两个开关代码默认也是开（见 wallet.WALLET_CONFIG_DEFAULTS），
@@ -186,8 +199,14 @@ def economy_update_settings(
     request: EconomySettingsRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """更新经济系统配置（secret 值为 ****** 时保持不变）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     # 流媒体加速：开开关必须配合法域名，否则域名守卫会把所有请求 403 掉。
     # 先按"请求值优先、DB 现有值兜底"算出最终状态，非法直接 400（此时尚未写库）。
     if "stream_accel_enabled" in request.settings or "stream_accel_domain" in request.settings:
@@ -300,8 +319,14 @@ class HotlinkConfigRequest(BaseModel):
 def hotlink_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """防盗链配置读取：总开关 + 播放签名 TTL（含默认值）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import play_sign
 
     return play_sign.config_payload(db)
@@ -312,8 +337,14 @@ def hotlink_update_config(
     request: HotlinkConfigRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """防盗链配置写入：范围非法时 400（中文信息），写完即失效热缓存。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import play_sign
 
     try:
@@ -351,8 +382,14 @@ class ItemsDedupCacheConfigRequest(BaseModel):
 def items_dedup_cache_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """列表去重缓存配置读取：总开关 + 条目 TTL + 条目上限（含默认值）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import items_dedup_cache
 
     return items_dedup_cache.config_payload(db)
@@ -363,8 +400,14 @@ def items_dedup_cache_update_config(
     request: ItemsDedupCacheConfigRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """列表去重缓存配置写入：范围非法时 400（中文信息），写完即失效热缓存。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import items_dedup_cache
 
     try:
@@ -418,8 +461,14 @@ class TransferConfigRequest(BaseModel):
 def transfer_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """转存配置读取：跨 provider 总开关 + 三个并发上限 + 115 秒传/分片上传开关（含默认值）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import transfer_variant
 
     return transfer_variant.transfer_config_payload(db)
@@ -430,8 +479,14 @@ def transfer_update_config(
     request: TransferConfigRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """转存配置写入：范围非法时 400（中文信息），写完即失效热缓存。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import transfer_variant
 
     try:
@@ -503,8 +558,14 @@ class MountServingConfigRequest(BaseModel):
 def mount_serving_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """挂载直读配置读取：总开关 + 白名单 + 本地根映射（含默认值）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import mount_serving
 
     return mount_serving.config_payload(db)
@@ -515,8 +576,14 @@ def mount_serving_update_config(
     request: MountServingConfigRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """挂载直读配置写入：白名单/根映射非法时 400（中文信息），保存即生效。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import mount_serving
 
     try:
@@ -546,8 +613,14 @@ class DeliveryPlanConfigRequest(BaseModel):
 def delivery_plan_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """交付计划配置读取：编排器开关 + 计划 TTL（含默认值）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import delivery_plan
 
     return delivery_plan.config_payload(db)
@@ -558,8 +631,14 @@ def delivery_plan_update_config(
     request: DeliveryPlanConfigRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """交付计划配置写入：TTL 越界时 400（中文信息），保存即生效。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import delivery_plan
 
     try:
@@ -594,8 +673,14 @@ def _drive_api_payload(db: Session) -> dict:
 def drive_api_get_config(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Drive API 配置读取：全局令牌桶 QPS（含默认值）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return _drive_api_payload(db)
 
 
@@ -604,10 +689,16 @@ def drive_api_update_config(
     request: DriveApiConfigRequest,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """Drive API 配置写入：QPS 超 [1, 20] 时 400（中文信息），保存即生效
     （本进程强刷；api/ea/worker 其余进程有界延迟内跟上，见
     drive_changes.refresh_api_qps）。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(http_request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import drive_changes
 
     try:
@@ -628,8 +719,14 @@ def drive_api_update_config(
 def economy_stats(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """经济系统概览：订单/兑换/邀请（积分存量已随货币下线）"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from sqlalchemy import func as _func
 
     pending_sub = db.query(models.SubscriptionOrder).filter(
@@ -675,8 +772,14 @@ def get_user_detail(
     user_id: int,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """用户 360° 详情：资料 / 订阅 / 订单 / 邀请 / 观看"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     user = db.query(models.WebUser).filter(models.WebUser.id == user_id).first()
@@ -804,12 +907,18 @@ def get_stats_trend(
     days: int = 14,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """趋势统计（默认近 14 天）：新增用户 / 播放次数 / 新增入库 / 营收 / 新增订阅
 
     单次聚合查询后按日补零，保证折线图连续。另附 ``hourly``：最近 24 个
     上海整点桶的播放/新增入库序列（与按日同源同定义，只换分桶粒度）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     from backend.emby_server import models as em
 
     days = max(1, min(days, 90))
@@ -973,11 +1082,17 @@ def economy_list_subscriptions(
     offset: int = 0,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """订阅总览：全部订阅记录 + 状态筛选 + 到期概览
 
     status_filter: active（生效中）/ expiring（7 天内到期）/ expired（已过期）
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     now = datetime.now()
     week_later = now + timedelta(days=7)
 

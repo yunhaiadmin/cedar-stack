@@ -9,7 +9,7 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from backend.api.agents_admin import _log_dto, _purchase_dto, _sale_dto
 from backend.api.pagination import pagination_params
 from backend.api.user import get_current_user
 from backend.database import get_db
+from backend import go_biz
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +52,14 @@ def _agent_profile(agent: models.Agent) -> dict:
 def agent_me(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """当前用户是不是代理：前端「我的」据此决定要不要显示代理中心入口。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = agent_service.get_active_agent(db, current_user.id)
     if agent is None:
         return {"is_agent": False, "agent": None}
@@ -65,8 +72,14 @@ def agent_me(
 def list_products(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """可进货商品 = 在售订阅套餐，带本等级的进货单价。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = _require_agent(db, current_user)
     level = agent.level
     rows = db.query(models.SubscriptionPlan).filter(
@@ -143,7 +156,13 @@ def my_codes(
     state: Optional[str] = None,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = _require_agent(db, current_user)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.RegistrationCode).filter(
@@ -163,7 +182,13 @@ def my_ledger(
     offset: int = 0,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = _require_agent(db, current_user)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentBalanceLog).filter(
@@ -180,7 +205,13 @@ def my_purchases(
     offset: int = 0,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = _require_agent(db, current_user)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentPurchase).filter(
@@ -197,7 +228,13 @@ def my_sales(
     offset: int = 0,
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = _require_agent(db, current_user)
     limit, offset = pagination_params(limit, offset)
     query = db.query(models.AgentSale).filter(
@@ -212,8 +249,14 @@ def my_sales(
 def my_stats(
     current_user: models.WebUser = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """我的销售统计：汇总 + 近 30 天按日 + 近 12 个月按月。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_user, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     agent = _require_agent(db, current_user)
     summary = agent_service.agent_summary(db, agent.id)
     buckets = agent_service.sales_buckets(db, agent.id)

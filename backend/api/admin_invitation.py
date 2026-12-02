@@ -25,7 +25,7 @@ import csv
 import io
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Request
 from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from backend import invite_promoter, invite_rebate, invite_trial, models
 from backend.api.admin_core import _audit, get_current_admin
 from backend.database import get_db
+from backend import go_biz
 
 router = APIRouter(prefix="/api/admin/invite", tags=["管理后台-邀请总览"])
 
@@ -45,7 +46,13 @@ BURST_THRESHOLD = 20
 def invite_overview(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     relations = db.query(models.InvitationRecord).count()
     inviters = (
         db.query(func.count(func.distinct(models.InvitationRecord.inviter_id)))
@@ -118,7 +125,13 @@ def invite_rebates(
     status: str | None = None,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     q = db.query(models.InviteRebateAccrual)
     if status in (invite_rebate.STATUS_PENDING, invite_rebate.STATUS_CREDITED):
         q = q.filter(models.InviteRebateAccrual.status == status)
@@ -168,8 +181,14 @@ def invite_promoters(
     page_size: int = 20,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """推广者汇总：按邀请人聚合邀请/付费/返利，可搜索、排序、分页。"""
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     total, rows = invite_promoter.promoter_summaries(
         db, search=search, sort=sort, order=order,
         page=page, page_size=page_size)
@@ -184,11 +203,17 @@ def invite_promoters_export(
     order: str = "desc",
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """推广者汇总 CSV：按当前筛选/排序导出全部（不限本页）。
 
     列与管理端汇总表一致；金额列为美元数值，单位写在表头里。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     rows = invite_promoter.summary_rows(db, search=search, sort=sort, order=order)
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -276,12 +301,18 @@ def invite_trial_codes(
     status: str | None = None,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """福利试用码只读列表（最新在前）：生成人/码/状态/使用者/时间全貌。
 
     状态按下发口径（惰性过期）过滤与展示：pending 且已过期的按
     expired 算。本端点只读，不提供作废/补发等处置动作（口径未定）。
     """
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     q = db.query(models.InviteTrialCode)
     # 状态过滤下推 SQL（旧实现先 limit(500) 再在 Python 里按展示状态过滤，
     # 500 条窗口外的符合项会被漏掉）。过滤口径与 invite_trial.effective_status
@@ -322,7 +353,13 @@ def invite_trial_codes(
 def get_trial_policy(
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     return {"policy": invite_trial.policy_payload(db)}
 
 
@@ -331,7 +368,13 @@ def update_trial_policy(
     payload: TrialPolicyUpdate,
     current_admin: models.WebUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
+    # Go biz 灰度·econ 分面（G8）：鉴权依赖已跑完，命中灰度 → Go 组装；
+    # 未命中/回落 → 本地组装（与开关关时逐字一致）。
+    _fwd = go_biz.maybe_forward_biz(request, current_admin, db, face="econ")
+    if _fwd is not None:
+        return _fwd
     values = {k: v for k, v in payload.model_dump().items() if v is not None}
     applied = invite_trial.write_policy(db, values)
     _audit(db, current_admin, "invite_trial_policy_update", "system", None, applied)
