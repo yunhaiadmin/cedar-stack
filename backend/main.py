@@ -28,6 +28,7 @@ from backend.config_schema import ConfigValueError
 from backend.download_guard import DownloadGuardMiddleware
 from backend.access_guard import AccessGuardMiddleware
 from backend.emby_server.audit import AdminWriteAuditMiddleware
+from backend.go_biz import LedgerShadowCaptureMiddleware
 from backend.request_timing import RequestTimingMiddleware
 # P3-3（2026-10-12）：顶层导入——observability 中间件每请求都跑，import 不许留在函数体内
 from backend.emby_server import observability as _observability
@@ -530,6 +531,11 @@ app.add_middleware(AccessGuardMiddleware)
 # 都查不到是谁干的。做成中间件而不是逐端点调用，是因为端点会新增，
 # 而「记得补审计」不是一种机制（详见 backend/emby_server/audit.py）。
 app.add_middleware(AdminWriteAuditMiddleware)
+
+# 账本写面影子捕获（G9a，迁移第 6 步 S7 灰度）：go_ledger_shadow 开时，
+# 把 Python 已落账的账本写请求追加进共享卷操作流（backend/go_biz.py）。
+# 影子关时零开销透传；只加钩子、不改变任何请求的实际走向。
+app.add_middleware(LedgerShadowCaptureMiddleware)
 
 # 请求耗时打点（C-08，2026-11-28）：纯 ASGI，全路径透传、只在请求
 # 结束后按（方法、归一路径、状态码）聚合耗时直方图，慢请求打
