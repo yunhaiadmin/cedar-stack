@@ -52,8 +52,10 @@ Python 源码；结论：无一承重，承重候选只有令牌 touch、且它
    数上限在签发时判定。→ 非承重，且不跳过。
 2. 热搜计数 ``search_stats.record_search_term``（get_items）：
    聚合匿名计数（只存归一化词＋次数、不关联用户），现行即
-   best-effort（失败只记日志）。→ 转发路径在 Python 侧同款
-   补做（转发成功后执行与本地路径同一份代码），计数不丢。
+   best-effort（失败只记日志）。→ 2026-12-02 起改口径：Go
+   readapi 已在自身 Items 路径落账（迁移 MB-14，aetrix-go
+   PR #76），转发路径 Python 侧**不再补做**（补做即双计）；
+   本地路径仍执行同一份代码，计数不丢、恰好一笔。
 3. first_play 预热 spawn（items/resume/latest/nextup/
    episodes/detail 均有）：后台线程做直链预检写 playback
    域共享缓存，只影响起播提前量、不改响应。items 的预热

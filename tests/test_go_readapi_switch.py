@@ -388,3 +388,19 @@ def test_fastapi_injects_request_param(db, monkeypatch):
                       headers={"X-Emby-Token": "tok"})
     assert resp.status_code == 200
     assert resp.content == b'{"MovieCount":1,"SeriesCount":2}'
+
+
+def test_items_forward_branch_does_not_double_count_search_term():
+    """热搜计数恰好一笔：Go readapi 已在自身 Items 路径落账
+    （迁移 MB-14），get_items 的转发分支不许再调
+    _count_search_term（双计回归守卫）；本地路径保留一笔。"""
+    import inspect
+
+    from backend.emby_server import api as emby_api
+
+    src = inspect.getsource(emby_api.get_items)
+    fwd_at = src.index('if _fwd is not None:')
+    local_at = src.index("result = _query_items")
+    forward_block = src[fwd_at:local_at]
+    assert "_count_search_term" not in forward_block
+    assert "_count_search_term" in src[local_at:]
