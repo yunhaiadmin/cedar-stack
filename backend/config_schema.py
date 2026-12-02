@@ -299,14 +299,6 @@ RELAY_HOT_CACHE_CONFIG_SCHEMA: dict[str, tuple] = {
     "relay_hot_cache_max_bytes": ("int", 0, 10**15),
 }
 
-# EA 图片流量观测（F5 前置观测，2026-11-18）：只一个总开关，
-# 默认开；读取唯一实现 emby_server.image_obs（flush 线程直查 DB
-# 刷新，关 = 计数空转、零观测开销）。纯 SystemConfig 键，不进
-# env.example（#1527 先例）；观测期满随观测层一并退役。
-IMAGE_OBS_CONFIG_SCHEMA: dict[str, tuple] = {
-    "emby_image_obs_enabled": ("bool",),
-}
-
 # 封面图片队列（图文解耦）：文字刮削落库后，封面下载走独立队列
 # 后台落盘（emby_server.image_queue）；本键是队列 worker 数，读取
 # 唯一实现在 image_queue（热读、60 秒进程内缓存、代码默认 4）。

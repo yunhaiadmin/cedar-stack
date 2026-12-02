@@ -43,8 +43,6 @@ SCHEMAS: dict[str, dict[str, tuple]] = {
     "mount_serving": config_schema.MOUNT_SERVING_CONFIG_SCHEMA,
     # 中继热缓存（2026-11-22）：Drive 中继分段缓存总容量一个键
     "relay_hot_cache": config_schema.RELAY_HOT_CACHE_CONFIG_SCHEMA,
-    # EA 图片流量观测（F5 前置观测，2026-11-18）：总开关一个键
-    "image_obs": config_schema.IMAGE_OBS_CONFIG_SCHEMA,
     # 封面图片队列（图文解耦）：worker 并发数一个键
     "image_queue": config_schema.IMAGE_QUEUE_CONFIG_SCHEMA,
     # 截图补剧照（2026-11-29）：开关/每晚上限/超时/读量/并发五键
