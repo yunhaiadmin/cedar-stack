@@ -6,7 +6,8 @@ location / 被 try_files 回退成 SPA 的 index.html（200 + text/html），
 前端测速页拿到 HTML 必然报「连接失败」。
 
 钉死形态：
-- location = /speedtest/bin 存在且 proxy_pass 到 aetrix_backend 上游；
+- location = /speedtest/bin 存在且 proxy_pass 到 aetrix_biz 上游（第 7 步
+  第 3 批起直达 Go biz；此前为 aetrix_backend）；
 - proxy_buffering off（流式直达，测速才准）、gzip off；
 - limit_conn 限速在位（防把测速口当免费带宽刷）；
 - 顺带守 #118 纪律：两个 index.html 的 no-cache 块不许被动。
@@ -54,12 +55,12 @@ def _conf() -> str:
     return NGINX_CONF.read_text(encoding="utf-8")
 
 
-def test_speedtest_location_exists_and_proxies_to_backend():
+def test_speedtest_location_exists_and_proxies_to_biz():
     block = _block(_conf(), "location = /speedtest/bin")
     assert block is not None
     passes = _directive_lines(block, "proxy_pass")
     assert len(passes) == 1
-    assert "http://aetrix_backend" in passes[0]
+    assert "http://aetrix_biz" in passes[0]
 
 
 def test_speedtest_location_streams_without_gzip():

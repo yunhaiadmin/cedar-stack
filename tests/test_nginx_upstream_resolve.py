@@ -119,9 +119,9 @@ def test_both_index_html_locations_still_no_cache():
 
 def test_api_and_emby_still_proxy_to_upstream_with_keepalive_form():
     text = NGINX_CONF.read_text(encoding="utf-8")
-    # /api/ 仍走 Python 后端（第 7 步第 3 批才直达 biz）；/emby/ 自第 7 步
-    # 第 2 批起直达 Go proto，两者都必须是 upstream＋keepalive 形态。
-    for location, upstream in (("/api/", "aetrix_backend"),
+    # /api/ 自第 7 步第 3 批起直达 Go biz；/emby/ 自第 7 步第 2 批起
+    # 直达 Go proto，两者都必须是 upstream＋keepalive 形态。
+    for location, upstream in (("/api/", "aetrix_biz"),
                                ("/emby/", "aetrix_proto")):
         block = _block(text, f"location {location}")
         assert block is not None, location
@@ -132,14 +132,16 @@ def test_api_and_emby_still_proxy_to_upstream_with_keepalive_form():
 
 
 def test_go_upstreams_use_resolve_form():
-    """Go 双上游（readapi/proto）与 aetrix_backend 同口径动态重解析。
+    """Go 三上游（readapi/proto/biz）与 aetrix_backend 同口径动态重解析。
 
-    第 7 步第 2 批新增：形态缺一（zone/resolver/resolve/keepalive）
-    不是回退旧行为就是 nginx emerg 拒启，逐项钉死。
+    第 7 步第 2 批新增 readapi/proto、第 3 批新增 biz：形态缺一
+    （zone/resolver/resolve/keepalive）不是回退旧行为就是 nginx
+    emerg 拒启，逐项钉死。
     """
     text = NGINX_CONF.read_text(encoding="utf-8")
     for name, server in (("aetrix_readapi", "aetrix-go-readapi:18082"),
-                         ("aetrix_proto", "aetrix-go-proto:18083")):
+                         ("aetrix_proto", "aetrix-go-proto:18083"),
+                         ("aetrix_biz", "aetrix-go-biz:18084")):
         block = _block(text, f"upstream {name}")
         assert block is not None, name
         zones = _directive_lines(block, "zone")
