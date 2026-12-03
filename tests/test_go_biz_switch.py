@@ -287,6 +287,54 @@ def test_maybe_forward_ledger_kind_returns_none(db, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 账本全量标记 "*"（G11 全量翻闸：名单含 "*" ＝任何可归属用户走 Go）
+# ---------------------------------------------------------------------------
+
+def test_ledger_allowlist_star_matches_any_user(db):
+    _set_ledger(db, go_ledger_enabled="true",
+                go_ledger_allowlist_users="*")
+    assert gb.ledger_go_enabled_for(db, 7) is True
+    # 名单里没有的新用户同样命中（补新注册用户回落 Python 的口子）。
+    assert gb.ledger_go_enabled_for(db, 999999) is True
+
+
+def test_ledger_allowlist_star_mixed_with_ids(db):
+    _set_ledger(db, go_ledger_enabled="true",
+                go_ledger_allowlist_users="9, *")
+    assert gb.ledger_go_enabled_for(db, 7) is True
+    assert gb.ledger_go_enabled_for(db, 9) is True
+
+
+def test_ledger_allowlist_star_none_user_still_python(db):
+    # "*" 只放行可归属写；user_id 为 None（不可归属）恒走 Python。
+    _set_ledger(db, go_ledger_enabled="true",
+                go_ledger_allowlist_users="*")
+    assert gb.ledger_go_enabled_for(db, None) is False
+
+
+def test_ledger_allowlist_empty_still_fail_closed(db):
+    _set_ledger(db, go_ledger_enabled="true",
+                go_ledger_allowlist_users="")
+    assert gb.ledger_go_enabled_for(db, 7) is False
+
+
+def test_ledger_allowlist_star_master_off(db):
+    # 总闸关时 "*" 不生效（回滚仍是关总闸一键回 Python）。
+    _set_ledger(db, go_ledger_enabled="false",
+                go_ledger_allowlist_users="*")
+    assert gb.ledger_go_enabled_for(db, 7) is False
+
+
+def test_route_ledger_path_star_full_switch(db):
+    _set_ledger(db, go_ledger_enabled="true",
+                go_ledger_allowlist_users="*")
+    _biz_all_on(db)
+    kind, _ = gb.go_biz_route(db, user_id=424242, face="econ",
+                              path=LEDGER_PATH, method="POST")
+    assert kind == "ledger"
+
+
+# ---------------------------------------------------------------------------
 # 转发回落：读面二态
 # ---------------------------------------------------------------------------
 
