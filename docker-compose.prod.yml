@@ -13,69 +13,7 @@
 name: aetrix-portal
 
 services:
-  # 后端 API：FastAPI + worker + 自建 Emby 服务端（run_all.py 三进程）
-  aetrix-api:
-    # 没有 build: —— 客户机器上没有源码，也不该有。镜像来自 GitHub Container Registry。
-    # AETRIX_IMAGE_TAG 默认 latest；要固定版本就在 .env 里写死（如 2.42.9），便于回滚。
-    image: ghcr.io/yunhaiadmin/aetrix-api:${AETRIX_IMAGE_TAG:-latest}
-    container_name: aetrix-api
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
-    restart: unless-stopped
-    command: ["python", "backend/run_all.py"]
-    env_file:
-      - .env
-    environment:
-      AETRIX_ROLE: all  # 合并：api+worker+ea
-      # EA 网关配置（原 ea 服务的环境变量，合并后保留）
-      EMBY_API_PORT: 8001
-      CORS_ORIGINS: ${CORS_ORIGINS:-}
-      DATABASE_TYPE: ${DATABASE_TYPE:-postgresql}
-      # WS1: db_pool_size 改由管理面板接管（system_configs），此处不再设 env
-      DATABASE_URL: ${DATABASE_URL:-postgresql://aetrix:${POSTGRES_PASSWORD:-aetrix_dev_only_change_me}@postgres:5432/aetrix}
-      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-25}
-      REDIS_ENABLED: ${REDIS_ENABLED:-true}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      EMBY_TRANSCODE_DIR: /data/transcode
-      EMBY_IMAGE_DIR: /data/images
-      # 前后端分离：静态文件由 aetrix-web（nginx）提供，后端指向不存在的路径让它跳过挂载
-      FRONTEND_DIST: /nonexistent-frontend
-      ADMIN_DIST: /nonexistent-admin
-      # 存储挂载 · rclone RC：指向同网络的 rclone 容器，容器名即服务名
-      MOUNT_RCLONE_RC_URL: ${MOUNT_RCLONE_RC_URL:-http://rclone:5572}
-      MOUNT_RCLONE_BIN: ${MOUNT_RCLONE_BIN:-rclone}
-      # rclone：配置由**用户自己**粘贴（后台「rclone.conf」页），面板只负责落盘并
-      # 给 rclone 命令加 --config。这个目录必须与 rclone 容器挂的是**同一份宿主目录**，
-      # 否则写进去的 rclone.conf rclone 容器看不到（面板显示成功、实际用不了）。
-      MOUNT_RCLONE_CONF: /config/rclone/rclone.conf
-      RCLONE_SA_DIR: /sa-accounts
-    # 不直接暴露公网端口：统一走 aetrix-web（nginx）反代
-    expose:
-      - "8000"
-    volumes:
-      - aetrix_data:/data
-      - ${MEDIA_ROOT:-./media}:/media:ro
-      # rw：后台粘贴的 rclone.conf 写在这里（.conf 里含 token/secret，故权限收紧为 600）
-      - ${RCLONE_CONFIG_DIR:-./rclone}:/config/rclone
-      # rw：面板要写服务账号 JSON（同样 chmod 600）
-      - ${RCLONE_SA_DIR:-/root/sa-accounts}:/sa-accounts
-    depends_on:
-      redis:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    healthcheck:
-      # 合并容器健康检查：API(8000) + EA(8001) + worker 心跳（Redis）三者都正常才算健康
-      test: ["CMD", "python", "-c", "import urllib.request,redis,os,json,time; urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=4); urllib.request.urlopen('http://127.0.0.1:8001/api/health',timeout=4); r=redis.from_url(os.getenv('REDIS_URL','redis://redis:6379/0'),decode_responses=True); h=r.get('aetrix:worker:heartbeat'); assert h and (time.time()-json.loads(h)['updated_at'])<90"]
-      interval: 30s
-      timeout: 10s
-      start_period: 90s
-      retries: 5
-
-  # 前端：nginx serve 双前端静态文件，/api/* 与 /emby/* 反代到 aetrix-api
+  # 前端：nginx serve 双前端静态文件，/api/* 与 /emby/* 反代到后端服务
   aetrix-web:
     image: ghcr.io/yunhaiadmin/aetrix-web:${AETRIX_IMAGE_TAG:-latest}
     container_name: aetrix-web
@@ -87,9 +25,6 @@ services:
     restart: unless-stopped
     ports:
       - "${AETRIX_PORT:-8000}:80"
-    depends_on:
-      aetrix-api:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 30s
@@ -144,8 +79,8 @@ services:
 
   # rclone RC：把 remote 定义接进 Aetrix「存储挂载」，凭据只放在挂载卷里
   # 默认不启动（按需启用）：只有挂载类型选了 rclone 时才需要它。
-  #   默认：docker compose up -d                     → 4 容器（api + web + postgres + redis）
-  #   启用：docker compose --profile rclone up -d     → 6 容器（+ rclone + rclone-serve）
+  #   默认：docker compose up -d                     → 3 容器（web + postgres + redis）
+  #   启用：docker compose --profile rclone up -d     → 5 容器（+ rclone + rclone-serve）
   #
   # ⚠️ 启用 rclone profile 前**必须**先在 .env 里填 RCLONE_RC_USER 与 RCLONE_RC_PASS。
   # 这里用 `:-` 而不是开发版的 `:?`（缺变量就报错），是因为 compose 会在**解析**阶段
