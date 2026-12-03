@@ -246,6 +246,18 @@ def plugins_host_in_scheduler_enabled() -> bool:
     return _env_flag("PLUGINS_HOST_IN_SCHEDULER")
 
 
+def seek_fulfill_worker_in_scheduler_enabled() -> bool:
+    """调度器是否拉起求片到货盯梢 worker（SEEK_FULFILL_WORKER_IN_SCHEDULER，默认开）。
+
+    Go 迁移第 7 步第 0 批双跑关停闸：关＝本进程不再拉起 Python
+    求片到货盯梢 worker（到货翻状态改由 Go seeksvc 在扫描队列
+    收尾钩子按同一口径执行）。同批另两条双跑线不另设调度闸：
+    补全 worker 已有本体总开关 ENRICH_WORKER、缺集核算已有
+    MISSING_EPISODES_ENABLED，关停口径以那两个键为准。
+    """
+    return _env_flag("SEEK_FULFILL_WORKER_IN_SCHEDULER")
+
+
 def _start_probe():
     if not probe_worker_in_scheduler_enabled():
         logger.info("媒体信息探测 worker 已被调度闸关闭"
@@ -281,6 +293,10 @@ def _start_mp_episode_fill():
 
 
 def _start_seek_fulfill():
+    if not seek_fulfill_worker_in_scheduler_enabled():
+        logger.info("求片到货盯梢 worker 已被调度闸关闭"
+                    "（SEEK_FULFILL_WORKER_IN_SCHEDULER=0），本进程不拉起")
+        return False
     from backend.emby_server import seek_fulfill_worker
     return seek_fulfill_worker.start()
 
