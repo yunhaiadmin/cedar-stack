@@ -7,7 +7,7 @@ logging 配置，docker 默认 json-file 驱动无上限——日志盘无限增
 与 log_redact.py docstring 的假设相悖。本检查是那次发现的自动化兜底。
 
 口径（逐服务核对，不是查文件里出现过 logging 字样）：
-- 目标文件＝部署在用的四份 compose（见 COMPOSE_FILES）；
+- 目标文件＝部署在用的三份 compose（见 COMPOSE_FILES；stream-node 模板已随 Python 后端删除）；
 - 每个 services.* 服务都必须显式带 logging，且
   driver == "json-file"、options.max-size == "10m"、
   options.max-file == "5"（值钉死在本文件常量里：调值须同步改这里，
@@ -28,7 +28,6 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 COMPOSE_FILES = (
     "docker-compose.yml",
     "docker-compose.prod.yml",
-    "docker-compose.stream-node.yml",
     "docker-compose.frontend.yml",
 )
 
