@@ -10,7 +10,8 @@ POST 直接 405（静态文件不许 POST）。Reflix（UA ReflixiOS）2026-11-2
 HTML。真 Emby 服务器根路径与 /emby 双通，我们只通了 /emby。
 
 修法：nginx 加一条锚定正则 location，段名单逐段来自网关路由表，
-把裸根 Emby API 路径与 /emby/ 同口径反代到 aetrix_backend。
+把裸根 Emby API 路径与 /emby/ 同口径反代到同一上游（原 aetrix_backend；
+2026-12-03 第 7 步第 2 批起与 /emby/ 同改直达 Go proto＝aetrix_proto）。
 本测试把段名单、段边界、与 SPA/静态块的隔离关系钉死。
 """
 from __future__ import annotations
@@ -44,19 +45,24 @@ EXCLUDED_SEGMENTS = {"system", "branding", "Devices", "api"}
 
 
 def _bare_location(text: str) -> tuple[str, str] | None:
-    """取裸根 Emby 正则 location 的 (正则, 块体)。"""
-    m = re.search(r"location\s+~\s+(\S+)\s*\{", text)
-    if not m:
-        return None
-    brace = text.find("{", m.start())
-    depth = 0
-    for i in range(brace, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return m.group(1), text[brace + 1:i]
+    """取裸根 Emby 正则 location 的 (正则, 块体)。
+
+    第 7 步第 2 批起文件里有两条协议正则 location（只读面直达
+    readapi 的分流块在前）：以段名单独有的 UserViews 段锚定本块，
+    不许按「第一条正则」误取分流块。
+    """
+    for m in re.finditer(r"location\s+~\s+(\S+)\s*\{", text):
+        if "UserViews" not in m.group(1):
+            continue
+        brace = text.find("{", m.start())
+        depth = 0
+        for i in range(brace, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return m.group(1), text[brace + 1:i]
     return None
 
 
@@ -71,8 +77,9 @@ def test_bare_emby_location_exists_and_proxies_like_emby():
     found = _bare_location(text)
     assert found is not None
     _, block = found
-    # 与 /emby/ 同口径：同一上游、keepalive 形态、流式关缓冲、长读超时
-    assert "proxy_pass http://aetrix_backend;" in block
+    # 与 /emby/ 同口径：同一上游（第 7 步第 2 批起同为 Go proto）、
+    # keepalive 形态、流式关缓冲、长读超时
+    assert "proxy_pass http://aetrix_proto;" in block
     assert "proxy_http_version 1.1;" in block
     assert 'proxy_set_header Connection "";' in block
     assert "proxy_buffering off;" in block
