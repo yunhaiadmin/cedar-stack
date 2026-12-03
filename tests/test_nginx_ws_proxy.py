@@ -10,7 +10,8 @@ Switching Protocols，一起看永远建不了房。生产 access log 实证：
 101、建房/入房/房主独控广播全通——病灶只在 nginx 这一层。
 
 钉死形态：
-- location /ws/ 存在且 proxy_pass 到 aetrix_backend 上游；
+- location /ws/ 存在且 proxy_pass 到 aetrix_biz 上游（第 7 步第 3 批
+  起直达 Go biz；此前为 aetrix_backend）；
 - proxy_http_version 1.1 且透传 Upgrade / Connection: upgrade
   （缺一，握手就升不了级）；
 - proxy_read_timeout 放长（长连不许被默认 60s 掐断）；
@@ -61,12 +62,12 @@ def _conf() -> str:
     return NGINX_CONF.read_text(encoding="utf-8")
 
 
-def test_ws_location_exists_and_proxies_to_backend():
+def test_ws_location_exists_and_proxies_to_biz():
     block = _block(_conf(), "location /ws/")
     assert block is not None
     passes = _directive_lines(block, "proxy_pass")
     assert len(passes) == 1
-    assert "http://aetrix_backend" in passes[0]
+    assert "http://aetrix_biz" in passes[0]
 
 
 def test_ws_location_upgrades_protocol():
