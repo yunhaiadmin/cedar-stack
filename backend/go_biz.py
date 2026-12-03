@@ -97,7 +97,8 @@ DESCRIPTIONS = {
         "默认关，关=账本写面全部走 Python 落账）"),
     KEY_GO_LEDGER_ALLOWLIST_USERS: (
         "Go 账本写面灰度用户白名单（逗号分隔的站内用户 id，"
-        "命中且总闸开时该用户的账本写走 Go）"),
+        "命中且总闸开时该用户的账本写走 Go）；含特殊标记 * 时"
+        "为全量语义：任何可归属用户都走 Go（G11 全量翻闸）"),
     KEY_GO_LEDGER_SHADOW: (
         "Go 账本写面影子捕获开关（开=把 Python 已落账的账本写请求"
         "追加进 /data/ledger-shadow/ops.jsonl 操作流）"),
@@ -306,6 +307,24 @@ def parse_allowlist_users(raw) -> set:
     return users
 
 
+def parse_ledger_allowlist(raw):
+    """账本白名单解析 → (user_id 集合, 全量标记)。
+
+    段 "*" 是全量标记（G11 全量翻闸，用户 2026-12-03 亲令全部
+    切 Go）：名单含 "*" 时任何可归属 user_id 都走 Go，补上
+    「新注册用户不在名单里、动钱写回落 Python」的口子；"*"
+    与具体 id 混写时 "*" 生效。通用族白名单不认此标记，故不
+    改 parse_allowlist_users 本体、只在账本判定处叠加解析。
+    """
+    all_users = False
+    if raw is not None:
+        for part in str(raw).split(","):
+            if part.strip() == "*":
+                all_users = True
+                break
+    return parse_allowlist_users(raw), all_users
+
+
 def ledger_go_enabled_for(db, user_id) -> bool:
     """账本写面切流判定（G8 用；本片只提供判定，不接线）：
 
@@ -313,6 +332,10 @@ def ledger_go_enabled_for(db, user_id) -> bool:
     白名单为空＝无人命中（fail-closed：切流粒度是用户整面，
     空白名单时不许整面静默翻过去）。user_id 为 None（不可归属
     写，如查不到订单的回调）恒走 Python。
+
+    全量语义（G11）：白名单含 "*" 时任何可归属 user_id 都命中
+    （见 parse_ledger_allowlist）；None 与空名单口径不变，总闸
+    关时 "*" 同样不生效——回滚仍是关总闸一键回 Python。
     """
     if user_id is None:
         return False
@@ -320,9 +343,9 @@ def ledger_go_enabled_for(db, user_id) -> bool:
         raw = _raw_config(db, KEY_GO_LEDGER_ENABLED).strip().lower()
         if not raw or raw in _FALSE_WORDS:
             return False
-        allowlist = parse_allowlist_users(
+        allowlist, all_users = parse_ledger_allowlist(
             _raw_config(db, KEY_GO_LEDGER_ALLOWLIST_USERS))
-        return int(user_id) in allowlist
+        return all_users or int(user_id) in allowlist
     except Exception:  # noqa: BLE001 — 判定失败回 Python，不打挂请求
         return False
 
