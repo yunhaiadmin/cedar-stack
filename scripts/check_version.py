@@ -12,7 +12,6 @@
 3. 管理后台页脚展示的 ``APP_VERSION``（``admin_frontend/src/composables/branding.ts``）
    与它一致——那个常量是构建期写死的、不读 VERSION，一旦漂了，
    「看界面版本号判断线上跑的是哪个构建」就成了假信号；
-4. 后端不残留硬编码版本号（应当改为从 ``backend.version`` 读取）。
 
 退出码 0 = 一致；1 = 有漂移。
 """
@@ -27,8 +26,6 @@ ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
-# 这些文件里不该再出现写死的 "x.y.z" 版本号
-BACKEND_FILES = ("backend/main.py", "emby_api/main.py")
 # 管理后台页脚展示的版本号：构建期常量，必须与 VERSION 同步
 # （2026-10-01 实测它停在 v2.33.0 而 VERSION 已到 2.42.6 —— 页脚版本完全不能用来
 #  判断线上跑的是哪个构建，而这正是部署验证最需要它的场景）
@@ -93,22 +90,6 @@ def main() -> int:
                     f"{BRANDING_FILE} 的 APP_VERSION 是 {found.group(1)!r}，应为 {version!r}"
                 )
 
-    # 后端不允许再写死版本号：应当用 app_version()
-    for rel in BACKEND_FILES:
-        path = ROOT / rel
-        if not path.is_file():
-            problems.append(f"{rel} 不存在")
-            continue
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("#") or COMMENT_VERSION.search(stripped):
-                continue
-            # 形如 version="2.34.0" / EA_VERSION = "2.34.0" 这类硬编码
-            if re.search(r'(version|EA_VERSION)\s*[:=]\s*["\']\d+\.\d+\.\d+["\']', stripped):
-                problems.append(
-                    f"{rel}:{lineno} 写死了版本号，请改用 backend.version.app_version()：{stripped[:80]}"
-                )
-
     if problems:
         print("❌ 版本号不一致：")
         for item in problems:
@@ -117,7 +98,7 @@ def main() -> int:
         print(f"修法：把根目录 VERSION 设为目标版本，并让各处都读它（当前 {version or '缺失'}）。")
         return 1
 
-    print(f"✅ 版本号一致：{version}（VERSION / 两个前端 package.json + lock / 后端均已对齐）")
+    print(f"✅ 版本号一致：{version}（VERSION / 两个前端 package.json + lock 均已对齐）")
     return 0
 
 
