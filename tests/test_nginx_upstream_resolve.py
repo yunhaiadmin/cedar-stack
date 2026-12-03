@@ -119,13 +119,38 @@ def test_both_index_html_locations_still_no_cache():
 
 def test_api_and_emby_still_proxy_to_upstream_with_keepalive_form():
     text = NGINX_CONF.read_text(encoding="utf-8")
-    for location in ("/api/", "/emby/"):
+    # /api/ 仍走 Python 后端（第 7 步第 3 批才直达 biz）；/emby/ 自第 7 步
+    # 第 2 批起直达 Go proto，两者都必须是 upstream＋keepalive 形态。
+    for location, upstream in (("/api/", "aetrix_backend"),
+                               ("/emby/", "aetrix_proto")):
         block = _block(text, f"location {location}")
         assert block is not None, location
-        assert "proxy_pass http://aetrix_backend;" in block, location
+        assert f"proxy_pass http://{upstream};" in block, location
         # keepalive 生效形态：HTTP/1.1 + 空 Connection 头
         assert "proxy_http_version 1.1;" in block, location
         assert 'proxy_set_header Connection "";' in block, location
+
+
+def test_go_upstreams_use_resolve_form():
+    """Go 双上游（readapi/proto）与 aetrix_backend 同口径动态重解析。
+
+    第 7 步第 2 批新增：形态缺一（zone/resolver/resolve/keepalive）
+    不是回退旧行为就是 nginx emerg 拒启，逐项钉死。
+    """
+    text = NGINX_CONF.read_text(encoding="utf-8")
+    for name, server in (("aetrix_readapi", "aetrix-go-readapi:18082"),
+                         ("aetrix_proto", "aetrix-go-proto:18083")):
+        block = _block(text, f"upstream {name}")
+        assert block is not None, name
+        zones = _directive_lines(block, "zone")
+        assert len(zones) == 1 and zones[0].startswith(f"zone {name}"), name
+        resolvers = _directive_lines(block, "resolver")
+        assert len(resolvers) == 1 and "127.0.0.11" in resolvers[0] \
+            and "valid=10s" in resolvers[0], name
+        servers = _directive_lines(block, "server")
+        assert len(servers) == 1 and server in servers[0] \
+            and re.search(r"\bresolve\b", servers[0]), name
+        assert _directive_lines(block, "keepalive") == ["keepalive 32;"], name
 
 
 def _server_level_directives(text: str, name: str) -> list[str]:
