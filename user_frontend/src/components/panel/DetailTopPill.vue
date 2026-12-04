@@ -1,5 +1,7 @@
 <!-- 详情页移动端右上玻璃胶囊（2026-11-14 用户截图亲点的友站形态）：
      一颗毛玻璃胶囊里并排「外观切换（月牙/太阳）」与「关闭（X）」。
+     片库首页（menu 模式）另可经 settings-entry 在胶囊内加一颗同尺寸
+     齿轮钮进「媒体库设置」页（学习规格入口），详情页不传、不受影响。
      外观走 StreamShell 注入的主题口径（三态循环，与全站同键
      aetrix-theme，FE-27 已并回主口径）；关闭 = 回上一页（由详情页传入）。
      仅移动端渲染——桌面详情头部没有这颗胶囊（桌面有顶栏承担外观切换）。
@@ -13,6 +15,16 @@
 <template>
   <div class="dtp-wrap">
     <div class="dtp">
+      <button
+        v-if="settingsEntry"
+        type="button"
+        class="dtp__btn"
+        aria-label="媒体库设置"
+        @click="go('/library/settings')"
+      >
+        <Settings :size="17" />
+      </button>
+      <span v-if="settingsEntry" class="dtp__sep" aria-hidden="true"></span>
       <button
         v-if="theme"
         type="button"
@@ -69,7 +81,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, type ComputedRef, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Sun, X } from 'lucide-vue-next'
+import { ChevronRight, Gauge, LayoutGrid, LogOut, Moon, Settings, Sun, X } from 'lucide-vue-next'
 import { subscriptionApi } from '@/api'
 import { useUserStore } from '@/stores/user'
 
@@ -80,8 +92,13 @@ const emit = defineEmits<{ close: [] }>()
     menu=true 时（片库首页）X 改为弹出用户菜单（友站 f057 形态），
     不再发 close；退出媒体库的去向由菜单内「用户中心」承担。 */
 const props = withDefaults(
-  defineProps<{ closeLabel?: string; menu?: boolean }>(),
-  { closeLabel: '关闭详情', menu: false },
+  defineProps<{
+    closeLabel?: string
+    menu?: boolean
+    /** 媒体库设置入口（齿轮钮，与胶囊内其余钮同尺寸）：仅片库首页传 true */
+    settingsEntry?: boolean
+  }>(),
+  { closeLabel: '关闭详情', menu: false, settingsEntry: false },
 )
 
 interface StreamThemeCtx {

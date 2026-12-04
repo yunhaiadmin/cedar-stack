@@ -4,6 +4,8 @@
  * 实测数值（参考站逆向存档 第 1/9 节）：
  * 左胶囊高 46/圆角 23 毛玻璃，内含标志 + 首页/电影/剧集/收藏，
  * 激活项为内嵌胶囊高 34/圆角 17；右胶囊高 46，含搜索/外观/头像 28。
+ * 媒体库设置入口（学习规格）：settingsEntry 为真时（仅片库首页由
+ * StreamShell 传入）右胶囊在外观钮前多一颗同尺寸齿轮钮，进设置页。
  * 搜索：点放大镜向左展开宽约 560、高 46 的搜索条；下拉面板 480×490、
  * 圆角 20、结果行高 72（缩略图 40×60）。数据走现行 Emby 协议搜索口，
  * 与搜索结果页同一口径，不新造接口。
@@ -14,7 +16,7 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Clapperboard, MonitorSmartphone, Moon, Search, Sun, X } from 'lucide-vue-next'
+import { Clapperboard, MonitorSmartphone, Moon, Search, Settings, Sun, X } from 'lucide-vue-next'
 import BrandMark from '@/components/BrandMark.vue'
 import { embyApi as embyProtocol, imageUrl, type EmbyItem } from '@/api/emby'
 import StreamGuessRow from './StreamGuessRow.vue'
@@ -22,10 +24,15 @@ import { useGuessRecommendations } from '@/composables/useGuessRecommendations'
 import { useUserStore } from '@/stores/user'
 import { branding } from '@/composables/useBranding'
 
-const props = defineProps<{
-  pref: 'system' | 'light' | 'dark'
-  resolved: 'light' | 'dark'
-}>()
+const props = withDefaults(
+  defineProps<{
+    pref: 'system' | 'light' | 'dark'
+    resolved: 'light' | 'dark'
+    /** 媒体库设置入口（齿轮钮，与工具胶囊内其余钮同尺寸）：仅片库首页传 true */
+    settingsEntry?: boolean
+  }>(),
+  { settingsEntry: false },
+)
 const emit = defineEmits<{ 'cycle-theme': [] }>()
 
 const route = useRoute()
@@ -227,6 +234,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         >
           <Search :size="18" />
         </button>
+        <RouterLink
+          v-if="settingsEntry"
+          :to="{ name: 'library-settings' }"
+          class="st-tool"
+          aria-label="媒体库设置"
+        >
+          <Settings :size="18" />
+        </RouterLink>
         <button
           type="button"
           class="st-tool"
@@ -329,6 +344,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   background: transparent;
   color: var(--ax-s-text);
   cursor: pointer;
+}
+/* 设置入口是 RouterLink（<a>），去掉锚点默认下划线，形态与同胶囊钮一致 */
+a.st-tool {
+  text-decoration: none;
 }
 .st-avatar {
   display: inline-flex;

@@ -583,6 +583,33 @@ export interface HotSearchTerm {
   count: number
 }
 
+/** 媒体库设置 · 主题（/api/user/media-library/settings）：key 稳定标识，title 展示名 */
+export interface LibrarySettingsTheme {
+  key: string
+  title: string
+}
+
+/** 媒体库设置 · 集合行：visible 显隐，sort 排序权重（升序展示） */
+export interface LibrarySettingsSection {
+  key: string
+  title: string
+  visible: boolean
+  sort: number
+}
+
+/** 媒体库设置整包：default_theme 是当前默认主题 key；sections 是该主题的集合清单 */
+export interface LibrarySettings {
+  default_theme: string
+  themes: LibrarySettingsTheme[]
+  sections: LibrarySettingsSection[]
+}
+
+/** 媒体库设置保存入参：主题 + 完整集合清单（key/visible/sort） */
+export interface LibrarySettingsUpdate {
+  default_theme: string
+  sections: Array<Pick<LibrarySettingsSection, 'key' | 'visible' | 'sort'>>
+}
+
 /** 已藏的继续观看条目：取消藏的键是 item_guid（单集 guid / 电影 guid）。 */
 export interface HiddenResumeItem {
   item_guid: string
@@ -709,6 +736,12 @@ export const embyApi = {
   // 首页分区（媒体库学习 L6：注册表驱动；开关关时 404，调用方回落旧布局）
   getHomeSections: (config?: AxiosRequestConfig) =>
     api.get<never, { sections: HomeSection[] }>('/api/user/media-library/home/sections', config),
+
+  // 媒体库设置（学习规格：默认主题 + 每主题集合显隐/排序，按用户存取；
+  // PUT 回最新完整结果，页面以回包为准回填）
+  getLibrarySettings: () => api.get<never, LibrarySettings>('/api/user/media-library/settings'),
+  updateLibrarySettings: (payload: LibrarySettingsUpdate) =>
+    api.put<never, LibrarySettings>('/api/user/media-library/settings', payload),
 
   // 继续观看藏 / 取消藏 / 已藏清单（媒体库学习 L9：剧集卡传单集 guid）
   hideResumeItem: (itemGuid: string) => api.post<never, { ok: boolean }>(`/api/user/media-library/resume/${itemGuid}/hide`),

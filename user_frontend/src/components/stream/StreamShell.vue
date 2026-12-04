@@ -71,8 +71,8 @@ const showUnifiedTopbar = computed(
          2026-11-15 录屏核查修订：友站此页点 X 弹用户小菜单（f057），
          故首页传 menu 模式（用户中心/线路测速/退出登录在菜单内），
          不再点 X 直接退出媒体库。仅手机端渲染（组件内断点） -->
-    <DetailTopPill v-if="isLibraryHome" menu close-label="打开用户菜单" />
-    <StreamTopbar :pref="pref" :resolved="resolved" @cycle-theme="cycleTheme" />
+    <DetailTopPill v-if="isLibraryHome" menu close-label="打开用户菜单" settings-entry />
+    <StreamTopbar :pref="pref" :resolved="resolved" :settings-entry="isLibraryHome" @cycle-theme="cycleTheme" />
     <main class="stream-main">
       <slot />
     </main>
