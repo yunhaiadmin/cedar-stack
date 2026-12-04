@@ -1545,6 +1545,17 @@ watch(itemId, () => {
   gap: 3px;
   text-decoration: none;
   cursor: pointer;
+  /* 按压微反馈（2026-12-04 动效第二批）：全站按压令牌 0.97 / micro
+     0.15s / spring，独立 scale 属性；:active 按下即生效 */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
+}
+.md-cast__person:active {
+  scale: var(--ax-press-scale);
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-cast__person {
+    transition: none;
+  }
 }
 .md-cast__avatar {
   display: inline-flex;

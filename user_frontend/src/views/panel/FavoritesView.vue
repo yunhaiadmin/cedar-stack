@@ -413,6 +413,18 @@ onMounted(() => {
 }
 .fv-card {
   min-width: 0;
+  /* 按压微反馈（2026-12-04 动效第二批）：全站按压令牌 0.97 / micro
+     0.15s / spring，独立 scale 属性。本卡跳转靠覆盖层 .fv-link，
+     按下时 :active 冒泡到 article 整卡同缩；星钮同理 */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
+}
+.fv-card:active {
+  scale: var(--ax-press-scale);
+}
+@media (prefers-reduced-motion: reduce) {
+  .fv-card {
+    transition: none;
+  }
 }
 .fv-poster {
   position: relative;

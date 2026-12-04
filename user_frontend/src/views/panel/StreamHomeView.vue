@@ -1021,6 +1021,18 @@ onActivated(() => {
   width: 340px;
   text-decoration: none;
   color: var(--ax-s-text);
+  /* 按压微反馈（2026-12-04 动效第二批）：全站按压令牌 0.97 / micro
+     0.15s / spring，独立 scale 属性；:active 按下即生效。卡内垃圾桶/
+     播放钮被按时整卡同缩（:active 冒泡到祖先链接），量级小、可接受 */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
+}
+.sl-ccard:active {
+  scale: var(--ax-press-scale);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sl-ccard {
+    transition: none;
+  }
 }
 .sl-ccard__thumb {
   position: relative;
