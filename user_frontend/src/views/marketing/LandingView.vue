@@ -252,7 +252,7 @@ const heroSubCurrent = computed(
   () => heroSubs.value[heroSubIdx.value % heroSubs.value.length] ?? '',
 )
 
-/* 副标题逐字交错替换（2026-12-04 UHDNow 学习规格，替换 L-01 的整行
+/* 副标题逐字交错替换（2026-12-04 学习规格，替换 L-01 的整行
    竖滑 ticker）：切换时每个字位原地由旧字换新字、从左到右依次进行，
    全程不出现空白行、无打字光标；总时长约 0.85s（学习笔记实测
    0.7–1s），整句周期约 3s（实测切换点间隔 2.9–3.2s、停留约 2s）。

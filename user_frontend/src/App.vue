@@ -257,7 +257,7 @@ watch(
            "Transition" 这个名字，名单永远命不中——此前 RootView /
            PersonalCenterView 名义上保活、实际从未缓存（2026-11-14 亲验：
            首页切走再切回 DOM 探针丢失、整页重挂载重拉）。 -->
-      <Transition name="page">
+      <Transition name="page" mode="out-in">
         <KeepAlive :include="KEEP_ALIVE_VIEWS" :max="12">
           <component :is="Component" :key="viewCacheKey" />
         </KeepAlive>
@@ -280,15 +280,42 @@ watch(
 
 /* 顶栏是 sticky 的，占文档流；登录页全屏居中、播放页全黑无栏，两者已由 showChrome 排除 */
 
-/* ===== 页面转场：新页面立即挂载、180ms 淡入（只动 opacity）；旧页面无淡出，导航零等待 ===== */
+/* ===== 页面转场（2026-12-04 动效第二批，按学习规格补「每页一层淡淡的动态」）：
+   旧页先淡出、新页再淡入浮起（out-in，两段不重叠、不并存占位，无版式
+   跳动、无白闪——空档期露出的是 .app-shell 底色，与页面底色同系）。
+   数值全走 ax 动效手册既有令牌，不新编：时长 --ax-dur-base（0.2s 通用
+   过渡档）、缓动 --ax-ease-standard（通用档）、入场位移 6px 取入场库
+   ax-pg-pop 的既有小位移值（走独立 translate 属性，不碰各页根元素
+   自身的 transform/入场动画）。旧版只入场 180ms 淡入（冻结的 aurora
+   令牌 --au-dur-fast）感知近乎硬切，本批一并收编到 ax 口径。
+   克制边界：2026-11-13 重影事故的教训是「整块内容 0.45s 淡入会被读成
+   鬼影」，故本转场压在 base 档＋6px 以内、不带 blur、不拉长——只给
+   一层淡淡的动态，不做整页大动画。壳层（顶栏/底坞）在 RouterView
+   之外不参与；片库底坞 StreamBottomNav 在各页自带的 StreamShell 内
+   （存量结构），随页同进同出，本批不动其装配。
+   已知边界：经 AxAccountShellGate 透传的 7 个账号页（概览/我的/
+   订阅/订阅记录/邀请/团队/安装）入场过渡正常、离场为即时移除
+   （页面根元素经插槽透传，Transition 离场侧解析不到可动画元素，
+   逐帧实证；闸门改单根渲染函数后入场已通，离场待后续结构单再议，
+   见 AxAccountShellGate 文件头）。 ===== */
 .page-enter-active {
-  transition: opacity var(--au-dur-fast, 180ms) var(--au-ease, ease);
+  transition:
+    opacity var(--ax-dur-base) var(--ax-ease-standard),
+    translate var(--ax-dur-base) var(--ax-ease-standard);
 }
 .page-enter-from {
   opacity: 0;
+  translate: 0 6px;
+}
+.page-leave-active {
+  transition: opacity var(--ax-dur-base) var(--ax-ease-standard);
+}
+.page-leave-to {
+  opacity: 0;
 }
 @media (prefers-reduced-motion: reduce) {
-  .page-enter-active {
+  .page-enter-active,
+  .page-leave-active {
     transition: none;
   }
 }
