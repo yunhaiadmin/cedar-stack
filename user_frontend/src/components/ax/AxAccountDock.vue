@@ -9,7 +9,8 @@
  * 玻璃配方（2026-11-13 1:1 返工，用户点名）：半透底＋blur(24px)
  * saturate(180%)＋1px 边缘光＋inset 顶部高光＋大柔影，浅/深各一份，
  * 跟随用户外观（html[data-theme='light'] 为浅色，缺省深色）。
- * 激活页签为整段胶囊浅填充，不用实心块。与片库区底部导航
+ * 激活页签＝坞内嵌实色胶囊（2026-12-04 UHDNow 学习规格修正：录屏
+ * 实证选中段为实色浅灰凸起胶囊，非半透填充）。与片库区底部导航
  * （StreamBottomNav）是两套，按路由区域切换显示（见 App.vue）。
  * 桌面 ≥769px 不渲染（用户中心走左栏框架）。
  */
@@ -94,7 +95,11 @@ html[data-theme='light'] .uad-pill {
   color: rgba(255, 255, 255, 0.55);
   text-decoration: none;
   font-family: var(--ax-font-sans);
-  transition: background 0.25s ease, color 0.25s ease, transform 0.25s ease;
+  transition: background 0.25s ease, color 0.25s ease, transform var(--ax-press-dur) var(--ax-ease-spring);
+}
+/* 按压微反馈（2026-12-04 学习规格）：全站按压令牌 0.97 / micro 0.15s */
+.uad-tab:active {
+  transform: scale(var(--ax-press-scale));
 }
 html[data-theme='light'] .uad-tab {
   color: rgba(17, 17, 17, 0.55);
@@ -104,16 +109,22 @@ html[data-theme='light'] .uad-tab {
   font-weight: var(--ax-fw-medium);
   line-height: 1.15;
 }
-/* 激活段：整段胶囊浅填充（原站口径），不用实心块 */
+/* 激活段：坞内嵌实色胶囊（2026-12-04 UHDNow 学习规格：录屏实证
+   选中段是实色浅灰的凸起胶囊，未选段直接贴玻璃）。深色档实色取
+   站内现行激活胶囊实色 #2b2b2b（--ax-s-pill-active-bg 同值），
+   凸起影走 --ax-s-slider-shadow 的深色档数值；浅色档底色取站内
+   既有实测采样 rgb(210,209,215)（ax-tokens 选中片采样记录）。 */
 .uad-tab--on {
-  background: rgba(255, 255, 255, 0.13);
+  background: #2b2b2b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 10px -2px rgba(0, 0, 0, 0.35);
   color: #ffffff;
 }
 .uad-tab--on .uad-tab__label {
   font-weight: var(--ax-fw-semibold);
 }
 html[data-theme='light'] .uad-tab--on {
-  background: rgba(0, 0, 0, 0.07);
+  background: rgb(210, 209, 215);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 3px 10px -2px rgba(17, 17, 17, 0.18);
   color: #111111;
 }
 </style>
