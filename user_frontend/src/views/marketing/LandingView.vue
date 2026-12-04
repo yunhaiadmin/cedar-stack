@@ -252,6 +252,48 @@ const heroSubCurrent = computed(
   () => heroSubs.value[heroSubIdx.value % heroSubs.value.length] ?? '',
 )
 
+/* 副标题逐字交错替换（2026-12-04 UHDNow 学习规格，替换 L-01 的整行
+   竖滑 ticker）：切换时每个字位原地由旧字换新字、从左到右依次进行，
+   全程不出现空白行、无打字光标；总时长约 0.85s（学习笔记实测
+   0.7–1s），整句周期约 3s（实测切换点间隔 2.9–3.2s、停留约 2s）。
+   减动效时轮换不启动、首句静态（站内既有降级口径）。字位渲染走
+   heroSubChars，读屏侧由模板内的 aria-live 整句文本单独承担。 */
+const heroSubChars = ref<string[]>([])
+let heroSwapTimers: ReturnType<typeof setTimeout>[] = []
+function clearHeroSwapTimers() {
+  heroSwapTimers.forEach((t) => window.clearTimeout(t))
+  heroSwapTimers = []
+}
+function swapHeroSub(next: string) {
+  if (next === heroSubChars.value.join('')) return
+  clearHeroSwapTimers()
+  const nextChars = Array.from(next)
+  const total = Math.max(heroSubChars.value.length, nextChars.length)
+  if (!total) return
+  const step = 850 / total
+  for (let i = 0; i < total; i++) {
+    heroSwapTimers.push(
+      window.setTimeout(() => {
+        if (i < nextChars.length) {
+          if (heroSubChars.value[i] !== nextChars[i]) {
+            const arr = heroSubChars.value.slice()
+            arr[i] = nextChars[i]
+            heroSubChars.value = arr
+          }
+        } else if (heroSubChars.value.length > nextChars.length) {
+          /* 新句更短：多出的旧字尾随前沿逐字消去，次序同样从左到右 */
+          const arr = heroSubChars.value.slice()
+          arr.splice(nextChars.length, 1)
+          heroSubChars.value = arr
+        }
+      }, Math.round(i * step)),
+    )
+  }
+}
+watch(heroSubCurrent, (next, prev) => {
+  if (next !== prev) swapHeroSub(next)
+})
+
 /* Hero 规格 chip 图标按位序固定（文案可配、图标与版式成套不配） */
 const HERO_SPEC_ICONS: Component[] = [Monitor, Sparkles, Film, Ban]
 
@@ -500,10 +542,11 @@ onMounted(() => {
     })
     pinIO.observe(pinSection.value)
   }
-  if (!reduceMotion.value) {
+  heroSubChars.value = Array.from(heroSubCurrent.value)
+  if (!reduceMotion.value && heroSubs.value.length > 1) {
     heroTimer = setInterval(() => {
       heroSubIdx.value = (heroSubIdx.value + 1) % heroSubs.value.length
-    }, 4200)
+    }, 3000)
   }
   window.addEventListener('scroll', onScroll, { passive: true })
   updatePin()
@@ -511,6 +554,7 @@ onMounted(() => {
 onDeactivated(() => forceReleaseMenu())
 onUnmounted(() => {
   if (heroTimer) clearInterval(heroTimer)
+  clearHeroSwapTimers()
   if (heroReadyTimer) window.clearTimeout(heroReadyTimer)
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('scroll', onScrollNav)
@@ -676,10 +720,9 @@ const year = new Date().getFullYear()
         <div class="hero-copy">
         <p class="eyebrow hero-el hero-el--eyebrow">{{ branding.site_name }} SERVICE</p>
         <h1 class="hero-title hero-el hero-el--title"><template v-for="(line, i) in landingContent.hero.title_lines" :key="i">{{ line }}<br v-if="i < landingContent.hero.title_lines.length - 1" /></template></h1>
-        <p class="hero-sub hero-el hero-el--sub" aria-live="polite">
-          <Transition name="hero-sub-ticker">
-            <span :key="heroSubCurrent" class="hero-sub-line">{{ heroSubCurrent }}</span>
-          </Transition>
+        <p class="hero-sub hero-el hero-el--sub">
+          <span class="hero-sub-live" aria-live="polite">{{ heroSubCurrent }}</span>
+          <span class="hero-sub-line" aria-hidden="true"><span v-for="(c, i) in heroSubChars" :key="`${i}:${c}`" class="hero-sub-char">{{ c }}</span></span>
         </p>
         <div class="hero-actions hero-el hero-el--actions">
           <!-- Hero 双钮分态（业务入口不动）：已登录＝「进入后台」＋「前往流媒体」；
@@ -1270,19 +1313,30 @@ const year = new Date().getFullYear()
   font-size: var(--ax-fs-lead);
   color: var(--ax-d-text-2);
 }
-/* 副标题轮换（L-01）：纯淡入淡出改为整行竖滑 ticker——新句 ax-ticker-in
-   （Y100%→0）自下滑入、旧句 ax-ticker-out（→Y-100%）向上滑出，各
-   --ax-dur-ticker .36s＋--ax-ease-standard，与友站 ticker-in/out 同帧
-   交叉口径一致；容器 overflow:hidden 裁切竖滑轨道，离场句绝对定位脱流，
-   与入场句同一 .36s 内交叉更替。关键帧本体在 ax-tokens.css 入场库。 */
-.hero-sub-line { display: block; }
-.hero-sub-ticker-enter-active {
-  animation: ax-ticker-in var(--ax-dur-ticker) var(--ax-ease-standard) both;
-}
-.hero-sub-ticker-leave-active {
+/* 副标题逐字交错替换（2026-12-04 学习规格）：字位逐字原地替换，
+   每个新字在原字位短促淡入（0.12s），交错时序由脚本侧 stagger
+   定时器驱动（总时长约 0.85s）。旧 L-01 整行竖滑 ticker 已退役
+   （ax-tokens 的 ax-ticker 关键帧/令牌保留在原处，不再被本页引用）。
+   读屏整句走 .hero-sub-live（视觉隐藏、aria-live），字位层 aria-hidden。 */
+.hero-sub-line { display: block; white-space: pre-wrap; }
+.hero-sub-live {
   position: absolute;
-  inset: 0;
-  animation: ax-ticker-out var(--ax-dur-ticker) var(--ax-ease-standard) both;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.hero-sub-char {
+  display: inline-block;
+  animation: hero-char-in 0.12s ease-out both;
+}
+@keyframes hero-char-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-sub-char { animation: none; }
 }
 .hero-actions {
   display: flex;
@@ -1705,8 +1759,14 @@ const year = new Date().getFullYear()
   gap: var(--ax-card-gap);
   margin-top: 56px;
 }
+.ess-card:active {
+  scale: var(--ax-press-scale);
+}
 .ess-card {
   position: relative;
+  /* 按压微反馈（2026-12-04 学习规格）：走全站按压令牌（0.97 / micro
+     0.15s / spring），用独立 scale 属性、不与入场 transform 冲突 */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
   /* 内边距与描边按 2026-11-18 友站实测（E8）：内边距 40px（原令牌档 30 偏小，
      本页覆盖、不动令牌）；描边改极淡 #141518（原 #222222 实线过重，友站顶缘
      采样近隐形） */

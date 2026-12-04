@@ -200,6 +200,12 @@ function submitSearch() {
   text-decoration: none;
   font-size: 11px;
   font-weight: var(--ax-fw-medium);
+  /* 按压微反馈（2026-12-04 学习规格）：全站按压令牌 0.97 / micro
+     0.15s；用独立 scale 属性，不干扰滑块 transform */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
+}
+.sbn-tab:active {
+  scale: var(--ax-press-scale);
 }
 .sbn-tab--on {
   color: var(--ax-s-text);
@@ -224,6 +230,11 @@ function submitSearch() {
   background: transparent;
   color: var(--ax-s-text);
   cursor: pointer;
+  /* 按压微反馈（2026-12-04 学习规格）：同 .sbn-tab 口径 */
+  transition: scale var(--ax-press-dur) var(--ax-ease-spring);
+}
+.sbn-search-btn:active {
+  scale: var(--ax-press-scale);
 }
 /* 全屏搜索层：bg-canvas/80 + backdrop-blur-xl */
 .sbn-overlay {
